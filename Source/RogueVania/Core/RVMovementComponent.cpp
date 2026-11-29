@@ -1,0 +1,308 @@
+#include "Core/RVMovementComponent.h"
+
+#include "CollisionShape.h"
+#include "Core/RVTune.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "RogueVania.h"
+
+namespace
+{
+	constexpr float RVFixedStep = 1.0f / 120.0f;
+	constexpr float RVRollCooldown = 0.10f;
+	constexpr float RVRollAccel = 1.0e6f;
+}
+
+URVMovementComponent::URVMovementComponent()
+{
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.TickGroup = TG_PrePhysics;
+}
+
+void URVMovementComponent::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (!UpdatedComponent && GetOwner())
+	{
+		SetUpdatedComponent(GetOwner()->GetRootComponent());
+	}
+	Velocity = FVector::ZeroVector;
+	UpdateGround();
+}
+
+void URVMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
+	FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+
+	if (bSimulatedExternal)
+	{
+		return;
+	}
+
+	// 帧率再高也要按固定步长推进，否则手感随帧率变。
+	Accumulator = FMath::Min(Accumulator + DeltaTime, 0.25f);
+
+	int32 Steps = 0;
+	while (Accumulator >= RVFixedStep && Steps < 16)
+	{
+		StepFixed(RVFixedStep);
+		Accumulator -= RVFixedStep;
+		++Steps;
+	}
+
+	// 这一帧一步都没跑（帧率 >120）时，输入边沿不能丢，先转存成计时器。
+	if (Steps == 0)
+	{
+		LatchEdges();
+	}
+}
+
+void URVMovementComponent::LatchEdges()
+{
+	if (Input.bJumpPressed)
+	{
+		JumpBufferTimer = RVTune::JumpBuffer();
+		Input.bJumpPressed = false;
+	}
+	if (Input.bRollPressed)
+	{
+		bRollQueued = true;
+		Input.bRollPressed = false;
+	}
+}
+
+void URVMovementComponent::SimulateSteps(int32 Count, float Dt, const FRVInputState& In)
+{
+	for (int32 i = 0; i < Count; ++i)
+	{
+		Input = In;
+		if (i > 0)
+		{
+			Input.ClearEdges();
+		}
+		StepFixed(Dt);
+	}
+}
+
+void URVMovementComponent::ResetState(const FVector& WorldLocation)
+{
+	if (UpdatedComponent)
+	{
+		UpdatedComponent->SetWorldLocation(WorldLocation);
+	}
+	Velocity = FVector::ZeroVector;
+	CoyoteTimer = 0.0f;
+	JumpBufferTimer = 0.0f;
+	RollTimer = 0.0f;
+	RollCooldown = 0.0f;
+	bRolling = false;
+	bRollQueued = false;
+	bJumpCutApplied = false;
+	Accumulator = 0.0f;
+	Input = FRVInputState();
+	UpdateGround();
+}
+
+void URVMovementComponent::StartRoll()
+{
+	bRolling = true;
+	RollTimer = FMath::Max(0.05f, RVTune::RollTime());
+	RollDir = Facing;
+	Velocity.Z = FMath::Min(Velocity.Z, 0.0f);
+	bJumpCutApplied = false;
+}
+
+void URVMovementComponent::StepFixed(float Dt)
+{
+	if (!UpdatedComponent)
+	{
+		return;
+	}
+
+	LatchEdges();
+
+	const float Speed = RVTune::Speed();
+	const float Gravity = RVTune::Gravity();
+	const float RollTime = FMath::Max(0.05f, RVTune::RollTime());
+
+	// ---------- 计时器 ----------
+	if (bOnGround)
+	{
+		CoyoteTimer = RVTune::Coyote();
+		bJumpCutApplied = false;
+	}
+	else
+	{
+		CoyoteTimer = FMath::Max(0.0f, CoyoteTimer - Dt);
+	}
+	JumpBufferTimer = FMath::Max(0.0f, JumpBufferTimer - Dt);
+	RollCooldown = FMath::Max(0.0f, RollCooldown - Dt);
+
+	// ---------- 翻滚 ----------
+	if (bRollQueued)
+	{
+		bRollQueued = false;
+		if (bOnGround && !bRolling && RollCooldown <= 0.0f)
+		{
+			StartRoll();
+		}
+	}
+	if (bRolling)
+	{
+		RollTimer -= Dt;
+		if (RollTimer <= 0.0f)
+		{
+			bRolling = false;
+			RollTimer = 0.0f;
+			RollCooldown = RVRollCooldown;
+		}
+	}
+
+	// ---------- 水平 ----------
+	float TargetVX = 0.0f;
+	float AccelRate = 0.0f;
+	if (bRolling)
+	{
+		TargetVX = static_cast<float>(RollDir) * (RVTune::RollDist() / RollTime);
+		AccelRate = RVRollAccel;
+	}
+	else
+	{
+		TargetVX = FMath::Clamp(Input.MoveX, -1.0f, 1.0f) * Speed;
+		if (FMath::Abs(TargetVX) > FMath::Abs(Velocity.X))
+		{
+			AccelRate = RVTune::Accel();
+		}
+		else
+		{
+			AccelRate = RVTune::Decel();
+		}
+		if (!bOnGround)
+		{
+			AccelRate *= RVTune::AirControl();
+		}
+	}
+	Velocity.X = FMath::FInterpConstantTo(Velocity.X, TargetVX, Dt, AccelRate);
+
+	if (!bRolling && FMath::Abs(Input.MoveX) > 0.1f)
+	{
+		Facing = Input.MoveX > 0.0f ? 1 : -1;
+	}
+
+	// ---------- 跳跃 ----------
+	if (JumpBufferTimer > 0.0f && (bOnGround || CoyoteTimer > 0.0f))
+	{
+		Velocity.Z = RVTune::JumpVel();
+		bOnGround = false;
+		bJumpCutApplied = false;
+		JumpBufferTimer = 0.0f;
+		CoyoteTimer = 0.0f;
+		bRolling = false;
+	}
+
+	// 可变跳跃高度：松键时砍掉一部分上升速度，只砍一次。
+	if (!Input.bJumpHeld && Velocity.Z > 0.0f && !bJumpCutApplied)
+	{
+		Velocity.Z *= RVTune::JumpCut();
+		bJumpCutApplied = true;
+	}
+
+	// ---------- 重力 ----------
+	Velocity.Z -= Gravity * Dt;
+	Velocity.Z = FMath::Max(Velocity.Z, -RVTune::MaxFallSpeed());
+
+	// ---------- 位移 ----------
+	const FQuat Rot = UpdatedComponent->GetComponentQuat();
+	FHitResult Hit;
+
+	if (!FMath::IsNearlyZero(Velocity.X))
+	{
+		SafeMoveUpdatedComponent(FVector(Velocity.X * Dt, 0.0f, 0.0f), Rot, true, Hit);
+		if (Hit.bBlockingHit)
+		{
+			Velocity.X = 0.0f;
+		}
+	}
+
+	if (!FMath::IsNearlyZero(Velocity.Z))
+	{
+		SafeMoveUpdatedComponent(FVector(0.0f, 0.0f, Velocity.Z * Dt), Rot, true, Hit);
+		if (Hit.bBlockingHit)
+		{
+			if (Velocity.Z < 0.0f)
+			{
+				bOnGround = true;
+			}
+			Velocity.Z = 0.0f;
+		}
+	}
+
+	UpdateGround();
+
+	// 横版：Y 永远锁死在 0。
+	FVector Loc = UpdatedComponent->GetComponentLocation();
+	if (!FMath::IsNearlyZero(Loc.Y))
+	{
+		UpdatedComponent->SetWorldLocation(FVector(Loc.X, 0.0f, Loc.Z));
+	}
+}
+
+void URVMovementComponent::UpdateGround()
+{
+	bOnGround = false;
+
+	if (!UpdatedComponent)
+	{
+		return;
+	}
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const FVector Loc = UpdatedComponent->GetComponentLocation();
+	const FCollisionShape Shape = FCollisionShape::MakeCapsule(CapsuleRadius, CapsuleHalfHeight);
+	const FVector Start = Loc + FVector(0.0f, 0.0f, 1.0f);
+	const FVector End = Loc - FVector(0.0f, 0.0f, GroundProbe);
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(RVGroundProbe), false, GetOwner());
+	FHitResult Hit;
+	if (World->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_Pawn, Shape, Params))
+	{
+		if (Hit.ImpactNormal.Z > 0.5f)
+		{
+			bOnGround = true;
+		}
+	}
+}
+
+bool URVMovementComponent::IsInvulnerable() const
+{
+	if (!bRolling)
+	{
+		return false;
+	}
+	const float Elapsed = GetRollElapsed();
+	return Elapsed >= RVTune::RollInvStart() && Elapsed <= RVTune::RollInvEnd();
+}
+
+float URVMovementComponent::GetRollElapsed() const
+{
+	return bRolling ? FMath::Max(0.0f, RVTune::RollTime() - RollTimer) : 0.0f;
+}
+
+ERVMoveState URVMovementComponent::GetMoveState() const
+{
+	if (bRolling)
+	{
+		return ERVMoveState::Roll;
+	}
+	if (!bOnGround)
+	{
+		return Velocity.Z > 0.0f ? ERVMoveState::Jump : ERVMoveState::Fall;
+	}
+	return FMath::Abs(Velocity.X) > 10.0f ? ERVMoveState::Run : ERVMoveState::Idle;
+}

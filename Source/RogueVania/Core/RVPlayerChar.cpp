@@ -1,0 +1,228 @@
+#include "Core/RVPlayerChar.h"
+
+#include "Components/CapsuleComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Core/RVMovementComponent.h"
+#include "Core/RVTune.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "RogueVania.h"
+#include "UObject/ConstructorHelpers.h"
+
+namespace
+{
+	constexpr float RVBodyRadius = 28.0f;
+	constexpr float RVBodyHalfHeight = 100.0f;
+}
+
+ARVPlayerChar::ARVPlayerChar()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	// 输入在 Tick 里轮询，必须晚于 PlayerController 更新按键状态。
+	PrimaryActorTick.TickGroup = TG_PrePhysics;
+
+	Capsule = CreateDefaultSubobject<UCapsuleComponent>(TEXT("Capsule"));
+	Capsule->InitCapsuleSize(RVBodyRadius, RVBodyHalfHeight);
+	Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+	Capsule->SetCollisionObjectType(ECC_Pawn);
+	Capsule->SetCollisionResponseToAllChannels(ECR_Block);
+	Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	Capsule->SetSimulatePhysics(false);
+	Capsule->SetMobility(EComponentMobility::Movable);
+	RootComponent = Capsule;
+
+	VisualRoot = CreateDefaultSubobject<USceneComponent>(TEXT("VisualRoot"));
+	VisualRoot->SetupAttachment(Capsule);
+	VisualRoot->SetMobility(EComponentMobility::Movable);
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
+
+	Body = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Body"));
+	Body->SetupAttachment(VisualRoot);
+	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Body->SetCastShadow(false);
+	Body->SetMobility(EComponentMobility::Movable);
+	if (CubeFinder.Succeeded())
+	{
+		Body->SetStaticMesh(CubeFinder.Object);
+	}
+	// 引擎 Cube 边长 100uu：宽 56、高 200，跟胶囊对齐。
+	Body->SetRelativeScale3D(FVector(0.56f, 0.56f, 2.0f));
+
+	Visor = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Visor"));
+	Visor->SetupAttachment(VisualRoot);
+	Visor->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Visor->SetCastShadow(false);
+	Visor->SetMobility(EComponentMobility::Movable);
+	if (CubeFinder.Succeeded())
+	{
+		Visor->SetStaticMesh(CubeFinder.Object);
+	}
+	// 朝 +X 的小方块，用来一眼看出角色朝哪边。必须探出体外，
+	// 否则会被 56uu 宽的躯干整个吞掉（跟模型那轮的坑一样）。
+	Visor->SetRelativeScale3D(FVector(0.30f, 0.30f, 0.18f));
+	Visor->SetRelativeLocation(FVector(30.0f, 0.0f, 56.0f));
+
+	Move = CreateDefaultSubobject<URVMovementComponent>(TEXT("Move"));
+}
+
+void ARVPlayerChar::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (Move)
+	{
+		Move->SetUpdatedComponent(Capsule);
+	}
+
+	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
+		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
+
+	if (BaseMat)
+	{
+		if (UMaterialInstanceDynamic* BodyMID = UMaterialInstanceDynamic::Create(BaseMat, this))
+		{
+			BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
+			Body->SetMaterial(0, BodyMID);
+		}
+		if (UMaterialInstanceDynamic* VisorMID = UMaterialInstanceDynamic::Create(BaseMat, this))
+		{
+			VisorMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.15f, 0.95f, 1.0f));
+			Visor->SetMaterial(0, VisorMID);
+		}
+	}
+}
+
+float ARVPlayerChar::GetHalfHeight() const
+{
+	return Capsule ? Capsule->GetScaledCapsuleHalfHeight() : RVBodyHalfHeight;
+}
+
+void ARVPlayerChar::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	if (bSimulatedInput)
+	{
+		return;
+	}
+
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return;
+	}
+
+	PollInput(DeltaSeconds);
+	TickTunePanel(DeltaSeconds, PC);
+	ApplyFacing();
+}
+
+void ARVPlayerChar::PollInput(float DeltaSeconds)
+{
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC || !Move)
+	{
+		return;
+	}
+
+	FRVInputState In;
+	const bool bLeft = PC->IsInputKeyDown(EKeys::A);
+	const bool bRight = PC->IsInputKeyDown(EKeys::D);
+	In.MoveX = (bRight ? 1.0f : 0.0f) - (bLeft ? 1.0f : 0.0f);
+
+	const bool bJump = PC->IsInputKeyDown(EKeys::SpaceBar);
+	In.bJumpHeld = bJump;
+	In.bJumpPressed = bJump && !bPrevJump;
+	bPrevJump = bJump;
+
+	const bool bRoll = PC->IsInputKeyDown(EKeys::LeftShift);
+	In.bRollPressed = bRoll && !bPrevRoll;
+	bPrevRoll = bRoll;
+
+	Move->SetInput(In);
+}
+
+void ARVPlayerChar::TickTunePanel(float DeltaSeconds, APlayerController* PC)
+{
+	if (!PC)
+	{
+		return;
+	}
+
+	if (PC->WasInputKeyJustPressed(EKeys::F1))
+	{
+		RVTune::bPanelVisible = !RVTune::bPanelVisible;
+	}
+
+	if (!RVTune::bPanelVisible)
+	{
+		PanelLastDir = 0;
+		return;
+	}
+
+	if (PC->WasInputKeyJustPressed(EKeys::Up))
+	{
+		RVTune::SelectDelta(-1);
+	}
+	if (PC->WasInputKeyJustPressed(EKeys::Down))
+	{
+		RVTune::SelectDelta(1);
+	}
+
+	int32 Dir = 0;
+	if (PC->IsInputKeyDown(EKeys::Left))
+	{
+		Dir -= 1;
+	}
+	if (PC->IsInputKeyDown(EKeys::Right))
+	{
+		Dir += 1;
+	}
+
+	if (Dir == 0)
+	{
+		PanelLastDir = 0;
+		PanelDelay = 0.0f;
+		PanelRepeat = 0.0f;
+		return;
+	}
+
+	if (Dir != PanelLastDir)
+	{
+		// 首次按下先走一步，之后延迟 0.3s 再进入连发。
+		RVTune::AdjustSelected(Dir);
+		PanelLastDir = Dir;
+		PanelDelay = 0.30f;
+		PanelRepeat = 0.0f;
+		return;
+	}
+
+	PanelDelay -= DeltaSeconds;
+	if (PanelDelay > 0.0f)
+	{
+		return;
+	}
+	PanelRepeat -= DeltaSeconds;
+	if (PanelRepeat <= 0.0f)
+	{
+		RVTune::AdjustSelected(Dir);
+		PanelRepeat = 0.04f;
+	}
+}
+
+void ARVPlayerChar::ApplyFacing()
+{
+	if (!Move || !VisualRoot)
+	{
+		return;
+	}
+	const int32 Facing = Move->GetFacing();
+	const float Yaw = (Facing >= 0) ? 0.0f : 180.0f;
+	if (!FMath::IsNearlyEqual(VisualRoot->GetRelativeRotation().Yaw, Yaw, 0.1f))
+	{
+		VisualRoot->SetRelativeRotation(FRotator(0.0f, Yaw, 0.0f));
+	}
+}

@@ -1,13 +1,17 @@
 #include "Core/RVGameMode.h"
 
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/StaticMeshComponent.h"
 #include "Core/RVHUD.h"
+#include "Core/RVMovementComponent.h"
 #include "Core/RVPixelRig.h"
+#include "Core/RVPlayerChar.h"
+#include "Core/RVTune.h"
+#include "Core/RVTypes.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TextureRenderTarget.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
-#include "GameFramework/DefaultPawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -70,8 +74,10 @@ namespace
 
 ARVGameMode::ARVGameMode()
 {
+	PrimaryActorTick.bCanEverTick = true;
+
 	PlayerControllerClass = APlayerController::StaticClass();
-	DefaultPawnClass = ADefaultPawn::StaticClass();
+	DefaultPawnClass = ARVPlayerChar::StaticClass();
 	HUDClass = ARVHUD::StaticClass();
 }
 
@@ -79,23 +85,81 @@ void ARVGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 
-	BuildM0Scene();
+	SpawnRig();
 
-	if (!FParse::Param(FCommandLine::Get(), TEXT("rvprobe")))
+	bM0Mode = FParse::Param(FCommandLine::Get(), TEXT("rvprobe"));
+	const bool bM1Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm1probe"));
+
+	if (bM0Mode)
+	{
+		// M0 回归测试：三个尺寸标杆 + 固定机位，不跟随玩家。
+		bCameraFollow = false;
+		BuildM0Scene();
+
+		FTimerHandle HProbe;
+		FTimerHandle HShot;
+		FTimerHandle HQuit;
+		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunProbe, 1.5f, false);
+		GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 2.0f, false);
+		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.5f, false);
+		return;
+	}
+
+	BuildSandbox();
+
+	CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(CamFocus);
+	}
+
+	if (!PlacePlayer())
+	{
+		// SetTimer 的成员函数重载要求返回 void，这里用弱引用 lambda 兜一次重试。
+		FTimerHandle HPlace;
+		GetWorldTimerManager().SetTimer(
+			HPlace,
+			FTimerDelegate::CreateWeakLambda(this, [this] { PlacePlayer(); }),
+			0.1f, false);
+	}
+
+	if (bM1Probe)
+	{
+		FTimerHandle HProbe;
+		FTimerHandle HShot;
+		FTimerHandle HQuit;
+		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM1Probe, 0.35f, false);
+		GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 0.9f, false);
+		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 1.6f, false);
+	}
+}
+
+void ARVGameMode::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	++FrameCount;
+
+	if (!bCameraFollow || !PixelRig)
 	{
 		return;
 	}
 
-	// 抓一帧要等渲染线程真的采过一次，1.5s 足够稳。
-	FTimerHandle HProbe;
-	FTimerHandle HShot;
-	FTimerHandle HQuit;
-	GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunProbe, 1.5f, false);
-	GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 2.0f, false);
-	GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.5f, false);
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player)
+	{
+		return;
+	}
+
+	const int32 Facing = Player->Move ? Player->Move->GetFacing() : 1;
+	const FVector Target = Player->GetActorLocation()
+		+ FVector(RVTune::CamLookahead() * static_cast<float>(Facing), 0.0f, 60.0f);
+
+	// 先平滑、后吸附。顺序反了等于每帧把像素对齐抹掉。
+	CamFocus = FMath::VInterpTo(CamFocus, Target, DeltaSeconds, 6.0f);
+	PixelRig->SetFocusPoint(CamFocus);
 }
 
-void ARVGameMode::BuildM0Scene()
+void ARVGameMode::SpawnRig()
 {
 	UWorld* World = GetWorld();
 	if (!World)
@@ -106,22 +170,34 @@ void ARVGameMode::BuildM0Scene()
 	PixelRig = World->SpawnActor<ARVPixelRig>(ARVPixelRig::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator);
 	if (PixelRig)
 	{
-		// 焦点抬高 500，让 z=0 的物品落在画面内而不是压着下边缘。
 		PixelRig->SetFocusPoint(FVector(0.0f, 0.0f, 500.0f));
 	}
+}
 
-	// 三个尺寸标杆：200uu / 400uu / 100uu，应当分别是 50 / 100 / 25 像素。
+bool ARVGameMode::PlacePlayer()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move)
+	{
+		return false;
+	}
+	Player->Move->ResetState(SpawnPoint);
+	return true;
+}
+
+// ---------------------------------------------------------------- M0 场景
+
+void ARVGameMode::BuildM0Scene()
+{
 	SpawnTestBox(FVector(0.0f, 0.0f, 100.0f), 200.0f, FLinearColor(1.0f, 0.0f, 0.0f));
 	SpawnTestBox(FVector(-500.0f, 0.0f, 200.0f), 400.0f, FLinearColor(0.0f, 0.0f, 1.0f));
 	SpawnTestBox(FVector(600.0f, 0.0f, 50.0f), 100.0f, FLinearColor(0.0f, 1.0f, 0.0f));
 
-	// 玩家相机在这里只是占位，真正的画面来自 SceneCapture。
-	if (APlayerController* PC = World->GetFirstPlayerController())
+	if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
 	{
 		if (APawn* P = PC->GetPawn())
 		{
 			P->SetActorLocation(FVector(0.0f, -3000.0f, 500.0f));
-			P->SetActorRotation(FRotator(0.0f, 90.0f, 0.0f));
 		}
 	}
 }
@@ -149,7 +225,6 @@ void ARVGameMode::SpawnTestBox(const FVector& Center, float SizeUU, const FLinea
 	Mesh->SetStaticMesh(Cube);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetCastShadow(false);
-	// 引擎基础 Cube 边长 100uu，所以缩放 = 目标尺寸 / 100。
 	Mesh->SetWorldScale3D(FVector(SizeUU / 100.0f));
 	Mesh->SetWorldLocation(Center);
 
@@ -163,10 +238,73 @@ void ARVGameMode::SpawnTestBox(const FVector& Center, float SizeUU, const FLinea
 	if (UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(BaseMat, Actor))
 	{
 		MID->SetVectorParameterValue(TEXT("Tint"), Tint);
-		// MID 由组件的 OverrideMaterials 持有，不会被 GC 收走。
 		Mesh->SetMaterial(0, MID);
 	}
 }
+
+// ---------------------------------------------------------------- M1 沙盒
+
+void ARVGameMode::BuildSandbox()
+{
+	const FLinearColor GroundColor(0.13f, 0.14f, 0.17f);
+	const FLinearColor StepColor(0.24f, 0.27f, 0.33f);
+	const FLinearColor CeilColor(0.19f, 0.21f, 0.26f);
+
+	// 地面：x -2200..3800，顶面 z=0
+	AddBlock(FVector(800.0f, 0.0f, -50.0f), FVector(6000.0f, 400.0f, 100.0f), GroundColor);
+
+	// 三级台阶，每级抬升 150uu（跳跃理论高度 176.8uu，留 26uu 余量）
+	AddBlock(FVector(650.0f, 0.0f, 75.0f), FVector(500.0f, 400.0f, 150.0f), StepColor);
+	AddBlock(FVector(1200.0f, 0.0f, 150.0f), FVector(400.0f, 400.0f, 300.0f), StepColor);
+	AddBlock(FVector(1700.0f, 0.0f, 225.0f), FVector(400.0f, 400.0f, 450.0f), StepColor);
+
+	// coyote 测试台：顶面 z=300，右端 x=2400 是断崖
+	AddBlock(FVector(2200.0f, 0.0f, 150.0f), FVector(400.0f, 400.0f, 300.0f), StepColor);
+
+	// 天花板：撞头测试
+	AddBlock(FVector(900.0f, 0.0f, 950.0f), FVector(1000.0f, 400.0f, 100.0f), CeilColor);
+}
+
+void ARVGameMode::AddBlock(const FVector& Center, const FVector& Size, const FLinearColor& Tint)
+{
+	UWorld* World = GetWorld();
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!World || !Cube)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(
+		AStaticMeshActor::StaticClass(), Center, FRotator::ZeroRotator, Params);
+	if (!Actor)
+	{
+		return;
+	}
+
+	Actor->SetMobility(EComponentMobility::Movable);
+	UStaticMeshComponent* Mesh = Actor->GetStaticMeshComponent();
+	Mesh->SetStaticMesh(Cube);
+	Mesh->SetCollisionProfileName(TEXT("BlockAll"));
+	Mesh->SetCastShadow(false);
+	Mesh->SetWorldScale3D(Size / 100.0f);
+	Mesh->SetWorldLocation(Center);
+
+	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
+		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
+	if (!BaseMat)
+	{
+		BaseMat = UMaterial::GetDefaultMaterial(MD_Surface);
+	}
+	if (UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(BaseMat, Actor))
+	{
+		MID->SetVectorParameterValue(TEXT("Tint"), Tint);
+		Mesh->SetMaterial(0, MID);
+	}
+}
+
+// ---------------------------------------------------------------- M0 探针
 
 void ARVGameMode::RunProbe()
 {
@@ -207,7 +345,6 @@ void ARVGameMode::RunProbe()
 	Check(RT->Filter == TF_Nearest, TEXT("rt-filter-nearest"),
 		RT->Filter == TF_Nearest ? TEXT("TF_Nearest") : TEXT("NOT nearest"));
 
-	// 相机量化：1.7 / -3.1 / 5.9 应当吸到 0 / -4 / 4。
 	const FVector Q = Rig->QuantizeToPixelGrid(FVector(1.7f, -3.1f, 5.9f));
 	Check(Q.Equals(FVector(0.0f, -4.0f, 4.0f), 0.01f), TEXT("camera-quantize-4uu"),
 		FString::Printf(TEXT("(%.1f, %.1f, %.1f)"), Q.X, Q.Y, Q.Z));
@@ -235,7 +372,7 @@ void ARVGameMode::RunProbe()
 			TEXT("100uu-shows-25px"), FString::Printf(TEXT("%dx%d"), Green.Width(), Green.Height()));
 	}
 
-	ProbeSummary = FString::Printf(TEXT("probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	ProbeSummary = FString::Printf(TEXT("M0 probe pass=%d fail=%d"), ProbePass, ProbeFail);
 	if (ProbeFail == 0)
 	{
 		UE_LOG(LogRV, Display, TEXT("RVPROBE_OK pass=%d"), ProbePass);
@@ -246,11 +383,307 @@ void ARVGameMode::RunProbe()
 	}
 }
 
+// ---------------------------------------------------------------- M1 探针
+
+void ARVGameMode::RunM1Probe()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move)
+	{
+		ProbeFail = 1;
+		ProbeSummary = TEXT("M1 probe FAIL no-player");
+		UE_LOG(LogRV, Error, TEXT("[RVPROBE_M1] FAIL no-player"));
+		return;
+	}
+
+	URVMovementComponent* M = Player->Move;
+	Player->bSimulatedInput = true;
+	M->SetSimulatedExternal(true);
+
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVPROBE_M1] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVPROBE_M1] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	const float Dt = 1.0f / 120.0f;
+	const FVector Ground(-500.0f, 0.0f, 100.0f);
+
+	auto StepOnce = [M, Dt](const FRVInputState& In)
+	{
+		M->SetInput(In);
+		M->StepFixed(Dt);
+	};
+
+	auto StepTrackZ = [M, Dt, Player](const FRVInputState& In) -> float
+	{
+		M->SetInput(In);
+		M->StepFixed(Dt);
+		return Player->GetActorLocation().Z;
+	};
+
+	auto RunN = [&StepOnce](FRVInputState In, int32 Count)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			if (i > 0)
+			{
+				In.ClearEdges();
+			}
+			StepOnce(In);
+		}
+	};
+
+	// --- 1. 地面速度 ---
+	M->ResetState(Ground);
+	{
+		FRVInputState In;
+		In.MoveX = -1.0f;
+		RunN(In, 180);
+	}
+	const float RunVX = M->GetRVVelocity().X;
+	Check(FMath::Abs(RunVX + RVTune::Speed()) < 8.0f, TEXT("run-speed"),
+		FString::Printf(TEXT("vx=%.1f target=%.1f"), RunVX, -RVTune::Speed()));
+
+	// --- 2. 满按跳跃高度 ---
+	M->ResetState(Ground);
+	float Peak = Ground.Z;
+	{
+		FRVInputState In;
+		In.bJumpPressed = true;
+		In.bJumpHeld = true;
+		for (int32 i = 0; i < 240; ++i)
+		{
+			if (i > 0)
+			{
+				In.ClearEdges();
+			}
+			Peak = FMath::Max(Peak, StepTrackZ(In));
+		}
+	}
+	const float JumpHeight = Peak - Ground.Z;
+	Check(JumpHeight > 150.0f && JumpHeight < 215.0f, TEXT("jump-height"),
+		FString::Printf(TEXT("%.1fuu (theory %.1f)"), JumpHeight,
+			1030.0f * 1030.0f / (2.0f * RVTune::Gravity())));
+
+	// --- 3. 可变跳跃高度（点一下 vs 按住） ---
+	M->ResetState(Ground);
+	float ShortPeak = Ground.Z;
+	{
+		FRVInputState Tap;
+		Tap.bJumpPressed = true;
+		Tap.bJumpHeld = true;
+		RunN(Tap, 1);
+
+		FRVInputState Release;
+		Release.bJumpHeld = false;
+		for (int32 i = 0; i < 240; ++i)
+		{
+			ShortPeak = FMath::Max(ShortPeak, StepTrackZ(Release));
+		}
+	}
+	const float TapHeight = ShortPeak - Ground.Z;
+	Check(TapHeight > 10.0f && TapHeight < 110.0f, TEXT("variable-jump-cut"),
+		FString::Printf(TEXT("tap=%.1fuu vs hold=%.1fuu"), TapHeight, JumpHeight));
+
+	// --- 4. Coyote time：走出断崖后仍能起跳 ---
+	M->ResetState(FVector(2300.0f, 0.0f, 400.0f));
+	int32 OffLedgeSteps = 0;
+	float CoyoteVZ = 0.0f;
+	{
+		FRVInputState Walk;
+		Walk.MoveX = 1.0f;
+		StepOnce(Walk);
+		while (M->IsOnGround() && OffLedgeSteps < 300)
+		{
+			StepOnce(Walk);
+			++OffLedgeSteps;
+		}
+
+		FRVInputState Jump;
+		Jump.MoveX = 1.0f;
+		Jump.bJumpPressed = true;
+		Jump.bJumpHeld = true;
+		StepOnce(Jump);
+		CoyoteVZ = M->GetRVVelocity().Z;
+	}
+	Check(CoyoteVZ > 900.0f, TEXT("coyote-jump-after-ledge"),
+		FString::Printf(TEXT("off-ledge-after %d steps, vz=%.1f"), OffLedgeSteps, CoyoteVZ));
+
+	// --- 5. 跳跃缓冲：太早按，落地不应该起跳 ---
+	M->ResetState(FVector(-500.0f, 0.0f, 400.0f));
+	float EarlyMaxVZ = -1.0e9f;
+	{
+		FRVInputState Jump;
+		Jump.bJumpPressed = true;
+		Jump.bJumpHeld = true;
+		StepOnce(Jump);
+		EarlyMaxVZ = M->GetRVVelocity().Z;
+
+		FRVInputState Hold;
+		Hold.bJumpHeld = true;
+		for (int32 i = 0; i < 200; ++i)
+		{
+			StepOnce(Hold);
+			EarlyMaxVZ = FMath::Max(EarlyMaxVZ, M->GetRVVelocity().Z);
+		}
+	}
+	Check(EarlyMaxVZ < 100.0f, TEXT("buffer-too-early-does-not-jump"),
+		FString::Printf(TEXT("max vz=%.1f"), EarlyMaxVZ));
+
+	// --- 6. 跳跃缓冲：临落地按，落地瞬间应该起跳 ---
+	M->ResetState(FVector(-500.0f, 0.0f, 400.0f));
+	float LateMaxVZ = -1.0e9f;
+	{
+		FRVInputState Fall;
+		int32 Guard = 0;
+		while (Player->GetActorLocation().Z > 170.0f && Guard++ < 400)
+		{
+			StepOnce(Fall);
+		}
+
+		FRVInputState Jump;
+		Jump.bJumpPressed = true;
+		Jump.bJumpHeld = true;
+		StepOnce(Jump);
+		LateMaxVZ = M->GetRVVelocity().Z;
+
+		FRVInputState Hold;
+		Hold.bJumpHeld = true;
+		for (int32 i = 0; i < 60; ++i)
+		{
+			StepOnce(Hold);
+			LateMaxVZ = FMath::Max(LateMaxVZ, M->GetRVVelocity().Z);
+		}
+	}
+	Check(LateMaxVZ > 800.0f, TEXT("buffer-just-in-time-jumps"),
+		FString::Printf(TEXT("max vz=%.1f"), LateMaxVZ));
+
+	// --- 7~9. 翻滚无敌帧窗口 ---
+	// 采样点按 elapsed 精确排布：0.008 / 0.042 / 0.067 / 0.208 / 0.333
+	M->ResetState(Ground);
+	bool bRollStarted = false;
+	float RollT[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	bool bRollInv[4] = { true, true, true, true };
+	bool bRollInvEnd = true;
+	{
+		FRVInputState Idle;
+		RunN(Idle, 20);
+
+		FRVInputState Roll;
+		Roll.bRollPressed = true;
+		StepOnce(Roll);
+		bRollStarted = M->IsRolling();
+		RollT[0] = M->GetRollElapsed();
+		bRollInv[0] = M->IsInvulnerable();
+
+		RunN(Idle, 4);   // 0.042s，仍在无敌窗口之前
+		RollT[1] = M->GetRollElapsed();
+		bRollInv[1] = M->IsInvulnerable();
+
+		RunN(Idle, 3);   // 0.067s，进入无敌
+		RollT[2] = M->GetRollElapsed();
+		bRollInv[2] = M->IsInvulnerable();
+
+		RunN(Idle, 17);  // 0.208s，仍在无敌
+		RollT[3] = M->GetRollElapsed();
+		bRollInv[3] = M->IsInvulnerable();
+
+		RunN(Idle, 15);  // 0.333s，已过无敌但还在翻滚
+		bRollInvEnd = M->IsInvulnerable();
+	}
+	Check(bRollStarted &&
+			!bRollInv[0] && !bRollInv[1] && bRollInv[2] && bRollInv[3] && !bRollInvEnd,
+		TEXT("roll-iframe-window"),
+		FString::Printf(TEXT("t=%.3f/%d %.3f/%d %.3f/%d %.3f/%d end=%.3f/%d"),
+			RollT[0], bRollInv[0] ? 1 : 0, RollT[1], bRollInv[1] ? 1 : 0,
+			RollT[2], bRollInv[2] ? 1 : 0, RollT[3], bRollInv[3] ? 1 : 0,
+			M->GetRollElapsed(), bRollInvEnd ? 1 : 0));
+
+	// --- 10. 翻滚位移 ---
+	M->ResetState(Ground);
+	float RollTravel = 0.0f;
+	{
+		FRVInputState Idle;
+		RunN(Idle, 10);
+		FRVInputState Roll;
+		Roll.bRollPressed = true;
+		StepOnce(Roll);
+
+		const float X0 = Player->GetActorLocation().X;
+		int32 Guard = 0;
+		while (M->IsRolling() && Guard++ < 200)
+		{
+			StepOnce(Idle);
+		}
+		RollTravel = FMath::Abs(Player->GetActorLocation().X - X0);
+	}
+	Check(FMath::Abs(RollTravel - RVTune::RollDist()) < 45.0f, TEXT("roll-distance"),
+		FString::Printf(TEXT("%.1fuu target %.1f"), RollTravel, RVTune::RollDist()));
+
+	// --- 11. 相机吸附：给定焦点，位置必须落在 4uu 网格上 ---
+	// 不依赖"相机 Tick 已经跑过"，直接算给确定答案。
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(FVector(-1234.5f, 0.0f, 777.7f));
+		PixelRig->SnapToFocus();
+		const FVector L = PixelRig->GetActorLocation();
+		// -1234.5 -> -1236，777.7 -> 776，Y 固定 -2000
+		const bool bSnapped = L.Equals(FVector(-1236.0f, -2000.0f, 776.0f), 0.01f);
+		Check(bSnapped, TEXT("camera-snap-to-4uu-grid"),
+			FString::Printf(TEXT("(%.2f, %.2f, %.2f)"), L.X, L.Y, L.Z));
+	}
+	else
+	{
+		Check(false, TEXT("camera-snap-to-4uu-grid"), TEXT("no rig"));
+	}
+
+	// 交还控制权，截图里角色应该是站着的
+	Player->bSimulatedInput = false;
+	M->SetSimulatedExternal(false);
+	M->ResetState(SpawnPoint);
+	CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(CamFocus);
+	}
+
+	ProbeSummary = FString::Printf(TEXT("M1 probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	if (ProbeFail == 0)
+	{
+		UE_LOG(LogRV, Display, TEXT("RVPROBE_M1_OK pass=%d"), ProbePass);
+	}
+	else
+	{
+		UE_LOG(LogRV, Error, TEXT("RVPROBE_M1_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
+	}
+}
+
 void ARVGameMode::TakeShot()
 {
+	// 首帧在编译着色器时会卡住好几秒，这时截出来是黑的。
+	// 等真正渲染过若干帧再拍。
+	if (FrameCount < 8)
+	{
+		FTimerHandle HRetry;
+		GetWorldTimerManager().SetTimer(HRetry, this, &ARVGameMode::TakeShot, 0.1f, false);
+		return;
+	}
+
 	FScreenshotRequest::RequestScreenshot(
-		FPaths::ProjectSavedDir() / TEXT("M0_Pixel.png"), false, false);
-	UE_LOG(LogRV, Display, TEXT("[RVPROBE] screenshot requested"));
+		FPaths::ProjectSavedDir() / TEXT("M1_Feel.png"), false, false);
+	UE_LOG(LogRV, Display, TEXT("[RV] screenshot requested at frame %d"), FrameCount);
 }
 
 void ARVGameMode::DoQuit()

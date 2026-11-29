@@ -1,11 +1,38 @@
 #include "Core/RVHUD.h"
 
 #include "Core/RVGameMode.h"
+#include "Core/RVMovementComponent.h"
 #include "Core/RVPixelRig.h"
+#include "Core/RVPlayerChar.h"
+#include "Core/RVTune.h"
+#include "Core/RVTypes.h"
 #include "Engine/Canvas.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Kismet/GameplayStatics.h"
 #include "RogueVania.h"
+
+namespace
+{
+	FString MoveStateName(ERVMoveState S)
+	{
+		switch (S)
+		{
+		case ERVMoveState::Idle: return TEXT("Idle");
+		case ERVMoveState::Run:  return TEXT("Run");
+		case ERVMoveState::Jump: return TEXT("Jump");
+		case ERVMoveState::Fall: return TEXT("Fall");
+		case ERVMoveState::Roll: return TEXT("Roll");
+		case ERVMoveState::Hurt: return TEXT("Hurt");
+		case ERVMoveState::Dead: return TEXT("Dead");
+		default: return TEXT("?");
+		}
+	}
+
+	FString FormatValue(float V)
+	{
+		return V < 10.0f ? FString::Printf(TEXT("%.3f"), V) : FString::Printf(TEXT("%.1f"), V);
+	}
+}
 
 void ARVHUD::DrawHUD()
 {
@@ -18,12 +45,12 @@ void ARVHUD::DrawHUD()
 
 	ARVGameMode* GameMode = Cast<ARVGameMode>(UGameplayStatics::GetGameMode(this));
 	ARVPixelRig* Rig = GameMode ? GameMode->PixelRig.Get() : nullptr;
-	if (!Rig || !Rig->RenderTarget)
+	if (!Rig || !Rig->RenderTarget || Rig->InternalWidth <= 0)
 	{
 		return;
 	}
 
-	// 整张 480x270 的 RT 铺满视口。BLEND_Opaque 会把原生分辨率的 3D 画面整个盖掉。
+	// 整张 480x270 的 RT 铺满视口，BLEND_Opaque 盖掉原生分辨率的 3D 画面。
 	DrawTexture(
 		Rig->RenderTarget,
 		0.0f, 0.0f,
@@ -35,29 +62,72 @@ void ARVHUD::DrawHUD()
 	const float ScaleX = static_cast<float>(Canvas->SizeX) / static_cast<float>(Rig->InternalWidth);
 	const bool bInteger = FMath::Abs(ScaleX - FMath::RoundToFloat(ScaleX)) < 0.001f;
 
-	// 注意：这两行诊断文字是**原生分辨率**画的，不符合像素规则。
-	// 真正的 HUD 要画进 RT 里（见计划文档 3.2）。M0 阶段留在这儿只是为了验收。
 	static bool bLoggedViewport = false;
 	if (!bLoggedViewport)
 	{
 		bLoggedViewport = true;
 		UE_LOG(LogRV, Display, TEXT("[RV] viewport %dx%d, upscale x%.3f (%s)"),
-			Canvas->SizeX, Canvas->SizeY, ScaleX,
-			bInteger ? TEXT("integer") : TEXT("NON-INTEGER"));
+			Canvas->SizeX, Canvas->SizeY, ScaleX, bInteger ? TEXT("integer") : TEXT("NON-INTEGER"));
 	}
 
+	const FLinearColor HeadColor(0.55f, 0.85f, 0.95f);
+	const FLinearColor DimColor(0.62f, 0.66f, 0.72f);
+
 	DrawText(
-		FString::Printf(TEXT("RT %dx%d -> %dx%d   upscale x%.3f  %s"),
+		FString::Printf(TEXT("RT %dx%d -> %dx%d  x%.3f %s"),
 			Rig->InternalWidth, Rig->InternalHeight, Canvas->SizeX, Canvas->SizeY,
 			ScaleX, bInteger ? TEXT("[integer]") : TEXT("[NON-INTEGER]")),
-		FLinearColor(0.55f, 0.85f, 0.95f),
-		20.0f, 14.0f, nullptr, 1.3f, false);
+		HeadColor, 20.0f, 12.0f, nullptr, 1.15f, false);
+
+	// ---- 角色状态 ----
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(GetOwningPawn());
+	if (Player && Player->Move)
+	{
+		URVMovementComponent* M = Player->Move;
+		const FVector V = M->GetRVVelocity();
+		const FString Line = FString::Printf(
+			TEXT("%s  vx %.0f  vz %.0f  ground %d  coyote %.2f  buf %.2f  invuln %d"),
+			*MoveStateName(M->GetMoveState()), V.X, V.Z,
+			M->IsOnGround() ? 1 : 0, M->GetCoyoteTimer(), M->GetJumpBufferTimer(),
+			M->IsInvulnerable() ? 1 : 0);
+		DrawText(Line, DimColor, 20.0f, 33.0f, nullptr, 1.05f, false);
+	}
 
 	if (GameMode && !GameMode->ProbeSummary.IsEmpty())
 	{
 		const FLinearColor Color = (GameMode->ProbeFail == 0)
 			? FLinearColor(0.25f, 1.0f, 0.35f)
 			: FLinearColor(1.0f, 0.25f, 0.2f);
-		DrawText(GameMode->ProbeSummary, Color, 20.0f, 44.0f, nullptr, 1.3f, false);
+		DrawText(GameMode->ProbeSummary, Color, 20.0f, 52.0f, nullptr, 1.15f, false);
+	}
+
+	// ---- F1 调参面板 ----
+	if (!RVTune::bPanelVisible)
+	{
+		DrawText(TEXT("F1 panel   A/D move   Space jump   Shift roll"),
+			DimColor, 20.0f, static_cast<float>(Canvas->SizeY) - 26.0f, nullptr, 1.0f, false);
+		return;
+	}
+
+	const TArray<FRVTunableEntry>& Table = RVTune::Entries();
+	const float LineH = 17.0f;
+	float Y = 96.0f;
+
+	DrawText(TEXT("--- rv.* live tuning  (Up/Down select, Left/Right adjust) ---"),
+		HeadColor, 20.0f, Y - 20.0f, nullptr, 1.0f, false);
+
+	for (int32 i = 0; i < Table.Num(); ++i)
+	{
+		const FRVTunableEntry& E = Table[i];
+		const bool bSel = (i == RVTune::SelectedIndex);
+		if (bSel)
+		{
+			DrawRect(FLinearColor(0.10f, 0.42f, 0.55f, 0.55f),
+				14.0f, Y - 13.0f, 360.0f, 17.0f);
+		}
+		const FLinearColor Color = bSel ? FLinearColor(1.0f, 1.0f, 1.0f) : DimColor;
+		DrawText(E.Name, Color, 22.0f, Y, nullptr, 1.0f, false);
+		DrawText(FormatValue(E.Get ? E.Get() : 0.0f), Color, 230.0f, Y, nullptr, 1.0f, false);
+		Y += LineH;
 	}
 }

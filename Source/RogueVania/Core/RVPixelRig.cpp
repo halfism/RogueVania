@@ -110,15 +110,18 @@ void ARVPixelRig::SetFocusPoint(const FVector& WorldFocus)
 	bFocusValid = true;
 }
 
-void ARVPixelRig::Tick(float DeltaSeconds)
+void ARVPixelRig::SnapToFocus()
 {
-	Super::Tick(DeltaSeconds);
-
 	if (!bFocusValid)
 	{
 		return;
 	}
-
 	const FVector QuantizedFocus = QuantizeToPixelGrid(FocusPoint);
 	SetActorLocation(QuantizedFocus + FVector(0.0f, -CameraDistance, 0.0f));
+}
+
+void ARVPixelRig::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	SnapToFocus();
 }

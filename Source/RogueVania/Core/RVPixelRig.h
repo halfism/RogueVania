@@ -59,6 +59,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RV")
 	void SetFocusPoint(const FVector& WorldFocus);
 
+	/** 立刻把相机吸附到焦点上。Tick 会调它，探针也直接调（不依赖帧序）。 */
+	void SnapToFocus();
+
 	virtual void Tick(float DeltaSeconds) override;
 
 protected:

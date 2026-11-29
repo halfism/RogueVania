@@ -1,0 +1,83 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/MovementComponent.h"
+#include "Core/RVTypes.h"
+#include "RVMovementComponent.generated.h"
+
+/**
+ * 横版平台移动。刻意不用 UCharacterMovementComponent：
+ * coyote time / 跳跃缓冲 / 可变跳跃高度 / 翻滚无敌帧都要绕开它实现，
+ * 与其和它打架，不如自己写 200 行，每个数从哪来一目了然。
+ *
+ * 时间基准是**固定步长 1/120s**，与帧率解耦。探针直接调 StepFixed，
+ * 所以验收结论和显卡帧率无关。
+ */
+UCLASS(ClassGroup = (RV), meta = (BlueprintSpawnableComponent))
+class ROGUEVANIA_API URVMovementComponent : public UMovementComponent
+{
+	GENERATED_BODY()
+
+public:
+	URVMovementComponent();
+
+	virtual void BeginPlay() override;
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
+	void SetInput(const FRVInputState& In) { Input = In; }
+
+	/** 推进一个固定步长。 */
+	void StepFixed(float Dt);
+
+	/** 连续推进 N 步；输入边沿只在第一步生效。探针用。 */
+	void SimulateSteps(int32 Count, float Dt, const FRVInputState& In);
+
+	/** 归零速度与所有计时器，并把胶囊放到指定位置。 */
+	void ResetState(const FVector& WorldLocation);
+
+	void SetSimulatedExternal(bool bIn) { bSimulatedExternal = bIn; }
+	bool IsSimulatedExternal() const { return bSimulatedExternal; }
+
+	FVector GetRVVelocity() const { return Velocity; }
+	bool IsOnGround() const { return bOnGround; }
+	bool IsRolling() const { return bRolling; }
+	bool IsInvulnerable() const;
+	ERVMoveState GetMoveState() const;
+	int32 GetFacing() const { return Facing; }
+	float GetRollElapsed() const;
+	float GetCoyoteTimer() const { return CoyoteTimer; }
+	float GetJumpBufferTimer() const { return JumpBufferTimer; }
+
+	/** 胶囊尺寸（与 ARVPlayerChar 的 capsule 保持一致）。 */
+	UPROPERTY(EditAnywhere, Category = "RV")
+	float CapsuleRadius = 28.0f;
+
+	UPROPERTY(EditAnywhere, Category = "RV")
+	float CapsuleHalfHeight = 100.0f;
+
+	/** 向下探测地面时多看多少 uu。 */
+	UPROPERTY(EditAnywhere, Category = "RV")
+	float GroundProbe = 4.0f;
+
+private:
+	void LatchEdges();
+	void UpdateGround();
+	void StartRoll();
+
+	FVector Velocity = FVector::ZeroVector;
+	FRVInputState Input;
+
+	bool bOnGround = false;
+	bool bRolling = false;
+	bool bJumpCutApplied = false;
+	bool bRollQueued = false;
+	bool bSimulatedExternal = false;
+
+	int32 Facing = 1;
+	float CoyoteTimer = 0.0f;
+	float JumpBufferTimer = 0.0f;
+	float RollTimer = 0.0f;
+	float RollCooldown = 0.0f;
+	int32 RollDir = 1;
+	float Accumulator = 0.0f;
+};

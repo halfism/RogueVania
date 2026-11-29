@@ -15,6 +15,7 @@ public:
 	ARVGameMode();
 
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 
 	UPROPERTY(Transient)
 	TObjectPtr<ARVPixelRig> PixelRig;
@@ -29,11 +30,30 @@ public:
 	UPROPERTY(Transient)
 	int32 ProbeFail = 0;
 
+	FVector GetSpawnPoint() const { return SpawnPoint; }
+
 protected:
+	void SpawnRig();
 	void BuildM0Scene();
+	void BuildSandbox();
+
+	/** 带碰撞的地形方块。Size 单位 uu。 */
+	void AddBlock(const FVector& Center, const FVector& Size, const FLinearColor& Tint);
+
+	/** 无碰撞的尺寸标杆（M0 专用）。 */
+	void SpawnTestBox(const FVector& Center, float SizeUU, const FLinearColor& Tint);
+
+	bool PlacePlayer();
 	void RunProbe();
+	void RunM1Probe();
 	void TakeShot();
 	void DoQuit();
 
-	void SpawnTestBox(const FVector& Center, float SizeUU, const FLinearColor& Tint);
+	FVector SpawnPoint = FVector(-500.0f, 0.0f, 100.0f);
+	FVector CamFocus = FVector::ZeroVector;
+	bool bM0Mode = false;
+	bool bCameraFollow = true;
+
+	/** 已经渲染过的帧数。首帧常因编译着色器卡住，截图要等它过去。 */
+	int32 FrameCount = 0;
 };
