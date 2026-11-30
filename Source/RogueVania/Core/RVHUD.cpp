@@ -1,5 +1,7 @@
 #include "Core/RVHUD.h"
 
+#include "Combat/RVCombatTypes.h"
+#include "Combat/RVWeaponComponent.h"
 #include "Core/RVGameMode.h"
 #include "Core/RVMovementComponent.h"
 #include "Core/RVPixelRig.h"
@@ -31,6 +33,18 @@ namespace
 	FString FormatValue(float V)
 	{
 		return V < 10.0f ? FString::Printf(TEXT("%.3f"), V) : FString::Printf(TEXT("%.1f"), V);
+	}
+
+	FString PhaseName(ERVWeaponPhase P)
+	{
+		switch (P)
+		{
+		case ERVWeaponPhase::Idle: return TEXT("idle");
+		case ERVWeaponPhase::Windup: return TEXT("windup");
+		case ERVWeaponPhase::Active: return TEXT("ACTIVE");
+		case ERVWeaponPhase::Recovery: return TEXT("recover");
+		default: return TEXT("?");
+		}
 	}
 }
 
@@ -91,6 +105,50 @@ void ARVHUD::DrawHUD()
 			M->IsOnGround() ? 1 : 0, M->GetCoyoteTimer(), M->GetJumpBufferTimer(),
 			M->IsInvulnerable() ? 1 : 0);
 		DrawText(Line, DimColor, 20.0f, 33.0f, nullptr, 1.05f, false);
+
+		if (Player->Weapon)
+		{
+			URVWeaponComponent* Wp = Player->Weapon;
+			const FString WLine = FString::Printf(
+				TEXT("weapon %s  combo %d/%d  hits-this-swing %d  hitstop %.2f"),
+				*PhaseName(Wp->GetPhase()), Wp->GetComboIndex() + 1, Wp->GetAttackCount(),
+				Wp->GetHitsThisSwing(), GameMode ? GameMode->HitStopRemaining : 0.0f);
+			DrawText(WLine, DimColor, 20.0f, 50.0f, nullptr, 1.05f, false);
+		}
+	}
+
+	// ---- 伤害飘字 ----
+	// 注意：不能用 AHUD::Project —— 那是玩家相机，而画面来自 SceneCapture 正交相机。
+	// 这里直接用像素管线的参数反算：屏幕中心 = 相机位置，1 screen px = 1 uu（1920 视口下）。
+	if (GameMode && Rig->InternalWidth > 0)
+	{
+		const float PxPerUU = static_cast<float>(Canvas->SizeX)
+			/ (static_cast<float>(Rig->InternalWidth) * Rig->UUPerPixel);
+		const float Grid = static_cast<float>(Canvas->SizeX) / static_cast<float>(Rig->InternalWidth);
+		const FVector CamLoc = Rig->GetActorLocation();
+		const float HalfW = static_cast<float>(Canvas->SizeX) * 0.5f;
+		const float HalfH = static_cast<float>(Canvas->SizeY) * 0.5f;
+
+		for (const FRVDamageNumber& Number : GameMode->DamageNumbers)
+		{
+			const FVector World = Number.World + FVector(0.0f, 0.0f, Number.Age * 110.0f);
+			// +X 在屏幕左边（相机 yaw 90 看 +Y）
+			const float SX = HalfW - (World.X - CamLoc.X) * PxPerUU;
+			const float SY = HalfH - (World.Z - CamLoc.Z) * PxPerUU;
+			if (SX < -120.0f || SX > static_cast<float>(Canvas->SizeX) + 120.0f)
+			{
+				continue;
+			}
+
+			const float Alpha = FMath::Clamp(1.0f - Number.Age / 0.75f, 0.0f, 1.0f);
+			const FLinearColor Color = Number.bCrit
+				? FLinearColor(1.0f, 0.82f, 0.18f, Alpha)
+				: FLinearColor(1.0f, 1.0f, 1.0f, Alpha);
+			const float Scale = Number.bCrit ? 1.8f : 1.3f;
+			const float SnapX = FMath::RoundToFloat(SX / Grid) * Grid - 10.0f * Grid;
+			const float SnapY = FMath::RoundToFloat(SY / Grid) * Grid - 26.0f * Grid;
+			DrawText(FString::Printf(TEXT("%.0f"), Number.Value), Color, SnapX, SnapY, nullptr, Scale, false);
+		}
 	}
 
 	if (GameMode && !GameMode->ProbeSummary.IsEmpty())
@@ -98,7 +156,7 @@ void ARVHUD::DrawHUD()
 		const FLinearColor Color = (GameMode->ProbeFail == 0)
 			? FLinearColor(0.25f, 1.0f, 0.35f)
 			: FLinearColor(1.0f, 0.25f, 0.2f);
-		DrawText(GameMode->ProbeSummary, Color, 20.0f, 52.0f, nullptr, 1.15f, false);
+		DrawText(GameMode->ProbeSummary, Color, 20.0f, 70.0f, nullptr, 1.15f, false);
 	}
 
 	// ---- F1 调参面板 ----
@@ -111,7 +169,7 @@ void ARVHUD::DrawHUD()
 
 	const TArray<FRVTunableEntry>& Table = RVTune::Entries();
 	const float LineH = 17.0f;
-	float Y = 96.0f;
+	float Y = 116.0f;
 
 	DrawText(TEXT("--- rv.* live tuning  (Up/Down select, Left/Right adjust) ---"),
 		HeadColor, 20.0f, Y - 20.0f, nullptr, 1.0f, false);

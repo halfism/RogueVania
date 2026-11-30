@@ -8,6 +8,7 @@ class UCapsuleComponent;
 class UStaticMeshComponent;
 class USceneComponent;
 class URVMovementComponent;
+class URVWeaponComponent;
 
 UCLASS()
 class ROGUEVANIA_API ARVPlayerChar : public APawn
@@ -35,6 +36,9 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVMovementComponent> Move;
 
+	UPROPERTY(VisibleAnywhere, Category = "RV")
+	TObjectPtr<URVWeaponComponent> Weapon;
+
 	/** 探针接管输入时置 true，跳过键盘轮询与朝向更新。 */
 	bool bSimulatedInput = false;
 
@@ -48,6 +52,7 @@ private:
 
 	bool bPrevJump = false;
 	bool bPrevRoll = false;
+	bool bPrevAttack = false;
 	int32 PanelLastDir = 0;
 	float PanelDelay = 0.0f;
 	float PanelRepeat = 0.0f;

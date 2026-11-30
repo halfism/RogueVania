@@ -1,0 +1,54 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+enum class ERVWeaponPhase : uint8
+{
+	Idle,
+	Windup,   // 前摇：不判定，可被翻滚取消
+	Active,   // 判定窗口
+	Recovery  // 后摇：可被下一段攻击取消
+};
+
+/** 一段攻击的全部数据。三段连击就是三个 FRVAttackDef。 */
+struct FRVAttackDef
+{
+	float Damage = 10.0f;
+	float Windup = 0.06f;
+	float Active = 0.06f;
+	float Recovery = 0.18f;
+
+	/** 进入后摇多久之后允许接下一段（太早接会变成瞎按）。 */
+	float ComboCancelStart = 0.04f;
+
+	/** 判定框中心相对角色（+X 为面朝方向）。 */
+	FVector HitboxOffset = FVector(55.0f, 0.0f, 0.0f);
+	FVector HitboxSize = FVector(70.0f, 60.0f, 90.0f);
+
+	float Knockback = 60.0f;
+
+	/** 判定期间的向前位移速度（uu/s），给一点前冲感。 */
+	float AdvanceSpeed = 0.0f;
+
+	/** 命中顿帧时长（真实秒）。 */
+	float HitStop = 0.05f;
+};
+
+struct FRVHitInfo
+{
+	float Damage = 10.0f;
+	float Knockback = 60.0f;
+	int32 Dir = 1;
+	FVector SourceLocation = FVector::ZeroVector;
+	float HitStop = 0.05f;
+	bool bCrit = false;
+};
+
+/** 飘字。M2 只用它做受击反馈。 */
+struct FRVDamageNumber
+{
+	FVector World = FVector::ZeroVector;
+	float Value = 0.0f;
+	float Age = 0.0f;
+	bool bCrit = false;
+};

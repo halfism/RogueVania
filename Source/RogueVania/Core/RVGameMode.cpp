@@ -2,6 +2,8 @@
 
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
+#include "Combat/RVDummy.h"
+#include "Combat/RVWeaponComponent.h"
 #include "Core/RVHUD.h"
 #include "Core/RVMovementComponent.h"
 #include "Core/RVPixelRig.h"
@@ -17,6 +19,7 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "RogueVania.h"
@@ -89,11 +92,13 @@ void ARVGameMode::BeginPlay()
 
 	bM0Mode = FParse::Param(FCommandLine::Get(), TEXT("rvprobe"));
 	const bool bM1Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm1probe"));
+	const bool bM2Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm2probe"));
 
 	if (bM0Mode)
 	{
 		// M0 回归测试：三个尺寸标杆 + 固定机位，不跟随玩家。
 		bCameraFollow = false;
+		ShotName = TEXT("M0_Pixel");
 		BuildM0Scene();
 
 		FTimerHandle HProbe;
@@ -105,6 +110,7 @@ void ARVGameMode::BeginPlay()
 		return;
 	}
 
+	bSpawnDummies = !bM1Probe;
 	BuildSandbox();
 
 	CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
@@ -125,6 +131,7 @@ void ARVGameMode::BeginPlay()
 
 	if (bM1Probe)
 	{
+		ShotName = TEXT("M1_Feel");
 		FTimerHandle HProbe;
 		FTimerHandle HShot;
 		FTimerHandle HQuit;
@@ -132,12 +139,41 @@ void ARVGameMode::BeginPlay()
 		GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 0.9f, false);
 		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 1.6f, false);
 	}
+	else if (bM2Probe)
+	{
+		// 截图由 RunM2Probe 自己安排（要在挥击中途拍），这里只留退出。
+		ShotName = TEXT("M2_Combat");
+		FTimerHandle HProbe;
+		FTimerHandle HQuit;
+		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM2Probe, 0.35f, false);
+		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 2.6f, false);
+	}
 }
 
 void ARVGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	++FrameCount;
+
+	// 顿帧用**真实时间**倒计时。用 DeltaSeconds 会被自己压慢，永远退不出去。
+	if (HitStopRemaining > 0.0f)
+	{
+		HitStopRemaining -= FApp::GetDeltaTime();
+		if (HitStopRemaining <= 0.0f)
+		{
+			HitStopRemaining = 0.0f;
+			UGameplayStatics::SetGlobalTimeDilation(this, 1.0f);
+		}
+	}
+
+	for (int32 i = DamageNumbers.Num() - 1; i >= 0; --i)
+	{
+		DamageNumbers[i].Age += DeltaSeconds;
+		if (DamageNumbers[i].Age > 0.75f)
+		{
+			DamageNumbers.RemoveAt(i);
+		}
+	}
 
 	if (!bCameraFollow || !PixelRig)
 	{
@@ -263,6 +299,39 @@ void ARVGameMode::BuildSandbox()
 
 	// 天花板：撞头测试
 	AddBlock(FVector(900.0f, 0.0f, 950.0f), FVector(1000.0f, 400.0f, 100.0f), CeilColor);
+
+	// 两个木桩：一个在面前、一个在背后，用来验判定框朝向。
+	UWorld* World = GetWorld();
+	if (!World || !bSpawnDummies)
+	{
+		return;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	FrontDummy = World->SpawnActor<ARVDummy>(
+		ARVDummy::StaticClass(), SpawnPoint + FVector(85.0f, 0.0f, -40.0f), FRotator::ZeroRotator, Params);
+	BackDummy = World->SpawnActor<ARVDummy>(
+		ARVDummy::StaticClass(), SpawnPoint + FVector(-85.0f, 0.0f, -40.0f), FRotator::ZeroRotator, Params);
+}
+
+void ARVGameMode::TriggerHitStop(float Duration, float Scale)
+{
+	if (!bHitStopEnabled || Duration <= 0.0f)
+	{
+		return;
+	}
+	HitStopRemaining = FMath::Max(HitStopRemaining, Duration);
+	UGameplayStatics::SetGlobalTimeDilation(this, FMath::Clamp(Scale, 0.01f, 1.0f));
+}
+
+void ARVGameMode::AddDamageNumber(const FVector& World, float Value, bool bCrit)
+{
+	FRVDamageNumber Number;
+	Number.World = World;
+	Number.Value = Value;
+	Number.Age = 0.0f;
+	Number.bCrit = bCrit;
+	DamageNumbers.Add(Number);
 }
 
 void ARVGameMode::AddBlock(const FVector& Center, const FVector& Size, const FLinearColor& Tint)
@@ -670,6 +739,196 @@ void ARVGameMode::RunM1Probe()
 	}
 }
 
+// ---------------------------------------------------------------- M2 探针
+
+void ARVGameMode::RunM2Probe()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move || !Player->Weapon || !FrontDummy || !BackDummy)
+	{
+		ProbeFail = 1;
+		ProbeSummary = TEXT("M2 probe FAIL missing actor");
+		UE_LOG(LogRV, Error, TEXT("[RVPROBE_M2] FAIL missing actor"));
+		return;
+	}
+
+	URVMovementComponent* M = Player->Move;
+	URVWeaponComponent* W = Player->Weapon;
+	ARVDummy* Front = FrontDummy;
+	ARVDummy* Back = BackDummy;
+
+	Player->bSimulatedInput = true;
+	M->SetSimulatedExternal(true);
+	W->SetSimulatedExternal(true);
+	W->AdvanceScale = 0.0f;   // 隔离前冲，只验状态机与判定
+	bHitStopEnabled = false;
+
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVPROBE_M2] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVPROBE_M2] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	const float Dt = 1.0f / 120.0f;
+
+	auto ResetAll = [&]()
+	{
+		M->ResetState(SpawnPoint);
+		M->SetFacing(1);   // 朝向是跨测试残留的，必须显式复位
+		W->ResetWeapon();
+		Front->ResetDummy();
+		Back->ResetDummy();
+	};
+
+	auto Tick1 = [&](int32 Count, float MoveX = 0.0f)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			FRVInputState In;
+			In.MoveX = MoveX;
+			M->SetInput(In);
+			M->StepFixed(Dt);
+			W->StepFixed(Dt);
+		}
+	};
+
+	// --- 1. 出手必须从第 0 段开始 ---
+	ResetAll();
+	W->QueueAttack();
+	Tick1(1);
+	Check(W->GetPhase() == ERVWeaponPhase::Windup && W->GetComboIndex() == 0,
+		TEXT("attack-starts-at-combo-0"),
+		FString::Printf(TEXT("phase=%d combo=%d"), static_cast<int32>(W->GetPhase()), W->GetComboIndex()));
+
+	// --- 2. 三段式时间表：前摇 -> 判定 -> 后摇 -> 待机 ---
+	int32 Guard = 0;
+	while (W->GetPhase() == ERVWeaponPhase::Windup && Guard++ < 200)
+	{
+		Tick1(1);
+	}
+	const bool bReachedActive = (W->GetPhase() == ERVWeaponPhase::Active);
+	Guard = 0;
+	while (W->GetPhase() != ERVWeaponPhase::Idle && Guard++ < 400)
+	{
+		Tick1(1);
+	}
+	Check(bReachedActive && W->GetPhase() == ERVWeaponPhase::Idle, TEXT("phase-schedule"),
+		FString::Printf(TEXT("active=%d, steps-to-idle=%d"), bReachedActive, Guard));
+
+	// --- 3. 一次挥击只命中一次（判定窗持续 8 步也不许重复扣血） ---
+	ResetAll();
+	W->QueueAttack();
+	Tick1(60);
+	const float SingleDamage = Front->GetMaxHealth() - Front->GetHealth();
+	Check(Front->GetHitCount() == 1 && FMath::IsNearlyEqual(SingleDamage, 10.0f, 0.01f),
+		TEXT("one-hit-per-swing"),
+		FString::Printf(TEXT("hits=%d dmg=%.1f"), Front->GetHitCount(), SingleDamage));
+
+	// --- 4. 击退方向跟随朝向 ---
+	Check(Front->GetLastKnockDir() == 1, TEXT("knockback-follows-facing"),
+		FString::Printf(TEXT("dir=%d"), Front->GetLastKnockDir()));
+
+	// --- 5. 后摇取消接第二段、第三段 ---
+	ResetAll();
+	W->QueueAttack();
+	Tick1(1);
+	const int32 I0 = W->GetComboIndex();
+	Tick1(10);
+	W->QueueAttack();
+	Guard = 0;
+	while (W->GetComboIndex() == I0 && Guard++ < 400)
+	{
+		Tick1(1);
+	}
+	const bool bChain1 = (W->GetComboIndex() == 1);
+
+	// 第二段打出去之后再按，模拟"看到命中才接下一段"
+	Tick1(10);
+	W->QueueAttack();
+	Guard = 0;
+	while (W->GetComboIndex() == 1 && Guard++ < 400)
+	{
+		Tick1(1);
+	}
+	Check(bChain1 && W->GetComboIndex() == 2, TEXT("combo-cancel-chain"),
+		FString::Printf(TEXT("0->%d->%d"), bChain1 ? 1 : 0, W->GetComboIndex()));
+
+	// --- 6. 三连击总伤害 = 10 + 12 + 22 ---
+	Tick1(200);
+	const float ComboDamage = Front->GetMaxHealth() - Front->GetHealth();
+	Check(Front->GetHitCount() == 3 && FMath::IsNearlyEqual(ComboDamage, 44.0f, 0.5f),
+		TEXT("combo-3-total-44"),
+		FString::Printf(TEXT("hits=%d dmg=%.1f"), Front->GetHitCount(), ComboDamage));
+
+	// --- 7. 判定框跟随朝向：朝左打，前面的木桩不该掉血 ---
+	ResetAll();
+	Tick1(20, -1.0f);          // 先往左跑几步把朝向翻成 -1
+	M->ResetState(SpawnPoint); // 回原位，朝向保留
+	W->ResetWeapon();
+	W->QueueAttack();
+	Tick1(60);
+	Check(Front->GetHitCount() == 0 && Back->GetHitCount() == 1, TEXT("facing-left-hits-back-only"),
+		FString::Printf(TEXT("front=%d back=%d"), Front->GetHitCount(), Back->GetHitCount()));
+
+	// --- 8. 顿帧：命中瞬间全局时间被压下去 ---
+	ResetAll();
+	UGameplayStatics::SetGlobalTimeDilation(this, 1.0f);
+	bHitStopEnabled = true;
+	W->QueueAttack();
+	Guard = 0;
+	while (Front->GetHitCount() == 0 && Guard++ < 400)
+	{
+		Tick1(1);
+	}
+	const float Dilation = UGameplayStatics::GetGlobalTimeDilation(this);
+	Check(Dilation < 0.5f && Guard < 60, TEXT("hitstop-freezes-time"),
+		FString::Printf(TEXT("dilation=%.3f after %d steps (should be <60)"), Dilation, Guard));
+
+	// 立刻还原，否则后面所有东西都在 0.06 倍速里跑
+	bHitStopEnabled = false;
+	HitStopRemaining = 0.0f;
+	UGameplayStatics::SetGlobalTimeDilation(this, 1.0f);
+
+	// 交还控制权
+	Player->bSimulatedInput = false;
+	M->SetSimulatedExternal(false);
+	W->SetSimulatedExternal(false);
+	W->AdvanceScale = 1.0f;
+	M->ResetState(SpawnPoint);
+	W->ResetWeapon();
+	Front->ResetDummy();
+	Back->ResetDummy();
+	DamageNumbers.Reset();
+
+	ProbeSummary = FString::Printf(TEXT("M2 probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	if (ProbeFail == 0)
+	{
+		UE_LOG(LogRV, Display, TEXT("RVPROBE_M2_OK pass=%d"), ProbePass);
+	}
+	else
+	{
+		UE_LOG(LogRV, Error, TEXT("RVPROBE_M2_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
+	}
+
+	// 安排一次真实挥击，把截图拍在判定窗口正中间（顺带能看到伤害飘字）。
+	FTimerHandle HDemo;
+	FTimerHandle HShot;
+	GetWorldTimerManager().SetTimer(
+		HDemo, FTimerDelegate::CreateWeakLambda(this, [W] { W->QueueAttack(); }), 0.30f, false);
+	GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 0.40f, false);
+}
+
 void ARVGameMode::TakeShot()
 {
 	// 首帧在编译着色器时会卡住好几秒，这时截出来是黑的。
@@ -682,8 +941,8 @@ void ARVGameMode::TakeShot()
 	}
 
 	FScreenshotRequest::RequestScreenshot(
-		FPaths::ProjectSavedDir() / TEXT("M1_Feel.png"), false, false);
-	UE_LOG(LogRV, Display, TEXT("[RV] screenshot requested at frame %d"), FrameCount);
+		FPaths::ProjectSavedDir() / (ShotName + TEXT(".png")), false, false);
+	UE_LOG(LogRV, Display, TEXT("[RV] screenshot %s at frame %d"), *ShotName, FrameCount);
 }
 
 void ARVGameMode::DoQuit()

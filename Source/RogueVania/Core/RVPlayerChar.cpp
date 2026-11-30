@@ -2,6 +2,7 @@
 
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Combat/RVWeaponComponent.h"
 #include "Core/RVMovementComponent.h"
 #include "Core/RVTune.h"
 #include "Engine/StaticMesh.h"
@@ -66,6 +67,7 @@ ARVPlayerChar::ARVPlayerChar()
 	Visor->SetRelativeLocation(FVector(30.0f, 0.0f, 56.0f));
 
 	Move = CreateDefaultSubobject<URVMovementComponent>(TEXT("Move"));
+	Weapon = CreateDefaultSubobject<URVWeaponComponent>(TEXT("Weapon"));
 }
 
 void ARVPlayerChar::BeginPlay()
@@ -141,6 +143,14 @@ void ARVPlayerChar::PollInput(float DeltaSeconds)
 	const bool bRoll = PC->IsInputKeyDown(EKeys::LeftShift);
 	In.bRollPressed = bRoll && !bPrevRoll;
 	bPrevRoll = bRoll;
+
+	// 攻击：J 或鼠标左键。走缓冲，不用管边沿落在哪个固定步里。
+	const bool bAttack = PC->IsInputKeyDown(EKeys::J) || PC->IsInputKeyDown(EKeys::LeftMouseButton);
+	if (bAttack && !bPrevAttack && Weapon)
+	{
+		Weapon->QueueAttack();
+	}
+	bPrevAttack = bAttack;
 
 	Move->SetInput(In);
 }

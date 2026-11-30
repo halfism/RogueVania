@@ -44,6 +44,8 @@ public:
 	bool IsInvulnerable() const;
 	ERVMoveState GetMoveState() const;
 	int32 GetFacing() const { return Facing; }
+	/** 直接指定朝向（探针、传送、AI 会用）。 */
+	void SetFacing(int32 InFacing) { Facing = (InFacing >= 0) ? 1 : -1; }
 	float GetRollElapsed() const;
 	float GetCoyoteTimer() const { return CoyoteTimer; }
 	float GetJumpBufferTimer() const { return JumpBufferTimer; }

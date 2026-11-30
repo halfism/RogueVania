@@ -1,10 +1,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/RVCombatTypes.h"
 #include "GameFramework/GameModeBase.h"
 #include "RVGameMode.generated.h"
 
 class ARVPixelRig;
+class ARVDummy;
 
 UCLASS()
 class ROGUEVANIA_API ARVGameMode : public AGameModeBase
@@ -32,6 +34,20 @@ public:
 
 	FVector GetSpawnPoint() const { return SpawnPoint; }
 
+	/** 命中顿帧：把全局时间压下去一小段真实时间。 */
+	void TriggerHitStop(float Duration, float Scale);
+
+	void AddDamageNumber(const FVector& World, float Value, bool bCrit);
+
+	/** 飘字列表，HUD 每帧读取。 */
+	TArray<FRVDamageNumber> DamageNumbers;
+
+	float HitStopRemaining = 0.0f;
+	bool bHitStopEnabled = true;
+
+	ARVDummy* GetFrontDummy() const { return FrontDummy; }
+	ARVDummy* GetBackDummy() const { return BackDummy; }
+
 protected:
 	void SpawnRig();
 	void BuildM0Scene();
@@ -46,6 +62,7 @@ protected:
 	bool PlacePlayer();
 	void RunProbe();
 	void RunM1Probe();
+	void RunM2Probe();
 	void TakeShot();
 	void DoQuit();
 
@@ -54,6 +71,15 @@ protected:
 	bool bM0Mode = false;
 	bool bCameraFollow = true;
 
+	/** M1 的手感探针需要空旷场地，木桩会挡住跑动路线，按模式裁剪。 */
+	bool bSpawnDummies = true;
+
 	/** 已经渲染过的帧数。首帧常因编译着色器卡住，截图要等它过去。 */
 	int32 FrameCount = 0;
+
+	ARVDummy* FrontDummy = nullptr;
+	ARVDummy* BackDummy = nullptr;
+
+	/** 截图文件名，按里程碑区分。 */
+	FString ShotName = TEXT("Shot");
 };
