@@ -61,6 +61,9 @@ public:
 	/** 探针接管输入时置 true，跳过键盘轮询与朝向更新。 */
 	bool bSimulatedInput = false;
 
+	/** 部件骨架建成功时置 true：朝向翻转改走 rig 的 X 镜像，VisualRoot 不再转 180°。 */
+	bool bArtRigActive = false;
+
 	/** 探针用：按固定步长推进无敌/闪白计时器。 */
 	void StepTimers(float DeltaSeconds);
 

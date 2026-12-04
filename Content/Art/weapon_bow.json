@@ -1,0 +1,20 @@
+{
+  "name": "weapon_bow",
+  "height": 100,
+  "palette": {
+    "steel": [0.62, 0.42, 0.22],
+    "dark":  [0.09, 0.10, 0.14],
+    "trim":  [0.22, 0.28, 0.42],
+    "glow":  [0.92, 0.95, 1.00]
+  },
+  "parts": [
+    { "id": "grip", "parent": "", "pivot": [0, 0, 0], "color": "dark",
+      "boxes": [ { "c": [0, 0, 0], "s": [10, 10, 24] } ] },
+    { "id": "limbU", "parent": "grip", "pivot": [0, 0, 10], "rot": [18, 0, 0], "color": "steel",
+      "boxes": [ { "c": [0, 0, 22], "s": [10, 10, 44] } ] },
+    { "id": "limbD", "parent": "grip", "pivot": [0, 0, -10], "rot": [-18, 0, 0], "color": "steel",
+      "boxes": [ { "c": [0, 0, -22], "s": [10, 10, 44] } ] },
+    { "id": "string", "parent": "grip", "pivot": [0, 0, 0], "color": "glow",
+      "boxes": [ { "c": [-14, 0, 0], "s": [6, 6, 104] } ] }
+  ]
+}

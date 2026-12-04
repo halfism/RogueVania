@@ -1,6 +1,7 @@
 #include "Combat/RVWeaponComponent.h"
 
 #include "CollisionShape.h"
+#include "Art/RVFxPool.h"
 #include "Combat/RVDamageable.h"
 #include "Combat/RVDummy.h"
 #include "Core/RVPlayerChar.h"
@@ -318,5 +319,10 @@ void URVWeaponComponent::DoHitQuery()
 		Info.HitStop = Def.HitStop;
 		Info.bCrit = (ComboIndex == Attacks.Num() - 1);
 		Target->ReceiveHit(Info);
+
+		// 打击火花：打在目标身上偏朝向一侧，方向跟着挥击方向走
+		RVFx::Sparks(World,
+			Other->GetActorLocation() + FVector(static_cast<float>(-Facing) * 20.0f, 0.0f, 20.0f),
+			static_cast<float>(Facing), 4);
 	}
 }

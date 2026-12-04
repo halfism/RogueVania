@@ -1,0 +1,21 @@
+{
+  "name": "weapon_greatsword",
+  "height": 100,
+  "palette": {
+    "steel": [0.70, 0.74, 0.84],
+    "dark":  [0.09, 0.10, 0.14],
+    "trim":  [0.45, 0.30, 0.16],
+    "glow":  [1.00, 0.72, 0.20]
+  },
+  "parts": [
+    { "id": "grip", "parent": "", "pivot": [0, 0, 0], "color": "dark",
+      "boxes": [ { "c": [0, 0, -3], "s": [10, 10, 20] } ] },
+    { "id": "guard", "parent": "grip", "pivot": [0, 0, -14], "color": "trim",
+      "boxes": [ { "c": [0, 0, 0], "s": [36, 12, 8] } ] },
+    { "id": "blade", "parent": "guard", "pivot": [0, 0, -5], "color": "steel",
+      "boxes": [ { "c": [0, 0, -31], "s": [20, 10, 62] } ] },
+    { "id": "edge", "parent": "blade", "pivot": [0, 0, 0], "color": "glow",
+      "boxes": [ { "c": [0, -4, -30], "s": [12, 12, 44] } ] },
+    { "id": "tip", "parent": "blade", "pivot": [0, 0, -64], "color": "steel", "boxes": [] }
+  ]
+}

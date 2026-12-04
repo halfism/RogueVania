@@ -1,0 +1,20 @@
+{
+  "name": "weapon_shield",
+  "height": 100,
+  "palette": {
+    "steel": [0.74, 0.78, 0.86],
+    "dark":  [0.09, 0.10, 0.14],
+    "trim":  [0.22, 0.28, 0.42],
+    "glow":  [0.15, 0.95, 1.00]
+  },
+  "parts": [
+    { "id": "rim", "parent": "", "pivot": [0, 0, 0], "color": "dark",
+      "boxes": [ { "c": [0, 0, 0], "s": [48, 10, 64] } ] },
+    { "id": "plate", "parent": "rim", "pivot": [0, 0, 0], "color": "steel",
+      "boxes": [ { "c": [0, -5, 0], "s": [38, 8, 52] } ] },
+    { "id": "boss", "parent": "plate", "pivot": [0, 0, 0], "color": "trim",
+      "boxes": [ { "c": [0, -10, 0], "s": [20, 8, 20] } ] },
+    { "id": "gem", "parent": "boss", "pivot": [0, 0, 0], "color": "glow",
+      "boxes": [ { "c": [0, -15, 0], "s": [10, 6, 10] } ] }
+  ]
+}

@@ -2,6 +2,9 @@
 
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
+#include "Art/RVArtRigComponent.h"
+#include "Art/RVArtTypes.h"
+#include "Art/RVFxPool.h"
 #include "Combat/RVEnemy.h"
 #include "Combat/RVDummy.h"
 #include "Combat/RVWeaponComponent.h"
@@ -94,9 +97,18 @@ void ARVGameMode::BeginPlay()
 
 	SpawnRig();
 
+	if (UWorld* World = GetWorld())
+	{
+		FActorSpawnParameters FxParams;
+		FxParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		FxPool = World->SpawnActor<ARVFxPool>(
+			ARVFxPool::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, FxParams);
+	}
+
 	bM0Mode = FParse::Param(FCommandLine::Get(), TEXT("rvprobe"));
 	const bool bM1Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm1probe"));
 	const bool bM2Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm2probe"));
+	const bool bArmsShots = FParse::Param(FCommandLine::Get(), TEXT("rvarms"));
 
 	if (bM0Mode)
 	{
@@ -118,7 +130,7 @@ void ARVGameMode::BeginPlay()
 	const bool bM4Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm4probe"));
 
 	// M1/M2 用手搭的沙盒；正常游玩和 M3 走程序化关卡。
-	if (!bM1Probe && !bM2Probe)
+	if (!bM1Probe && !bM2Probe && !bArmsShots)
 	{
 		ShotName = bM3Probe ? TEXT("M3_Level") : TEXT("Level");
 
@@ -199,6 +211,14 @@ void ARVGameMode::BeginPlay()
 		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM2Probe, 0.35f, false);
 		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 2.6f, false);
 	}
+	else if (bArmsShots)
+	{
+		ShotName = TEXT("Art_B2");
+		FTimerHandle HProbe;
+		FTimerHandle HQuit;
+		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunArmsShots, 0.35f, false);
+		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 8.2f, false);
+	}
 }
 
 void ARVGameMode::Tick(float DeltaSeconds)
@@ -224,6 +244,12 @@ void ARVGameMode::Tick(float DeltaSeconds)
 		{
 			DamageNumbers.RemoveAt(i);
 		}
+	}
+
+	// 特效方块跟着游戏时间走：顿帧时它们也会慢下来，这正是想要的效果
+	if (FxPool)
+	{
+		FxPool->StepFx(DeltaSeconds);
 	}
 
 	if (!bCameraFollow || !PixelRig)
@@ -1052,6 +1078,148 @@ void ARVGameMode::RunM2Probe()
 	HitStopRemaining = 0.0f;
 	UGameplayStatics::SetGlobalTimeDilation(this, 1.0f);
 
+	// --- 9. 武器确实挂在持刀手上 ---
+	URVArtRigComponent* Rig = Player->ArtRig;
+	Check(Rig && Rig->GetAttachedParentId() == TEXT("armR")
+			&& Rig->GetAttachedBoxCount() >= 3 && Rig->HasAttachedTip(),
+		TEXT("weapon-attached-to-armR"),
+		Rig ? FString::Printf(TEXT("parent=%s boxes=%d tip=%d spec=%s"),
+			*Rig->GetAttachedParentId().ToString(), Rig->GetAttachedBoxCount(),
+			Rig->HasAttachedTip() ? 1 : 0, *Rig->GetAttachedSpecName())
+			: TEXT("no rig"));
+
+	// --- 10. 挥击方向：前摇往后上方举刀，判定窗口末尾已经劈到身前 ---
+	// 注意：不能用 GetRelativeRotation().Pitch 判 —— UE 会把 -110 的 pitch 归一化成
+	// 「pitch -70 + yaw 180」，角度读回来是错的。要量方向向量本身。
+	if (Rig)
+	{
+		auto ArmDir = [Rig]() -> FVector
+		{
+			if (const USceneComponent* Arm = Rig->GetPart(TEXT("armR")))
+			{
+				return Arm->GetRelativeTransform().TransformVectorNoScale(FVector(0.0f, 0.0f, -1.0f));
+			}
+			return FVector::ZeroVector;
+		};
+
+		Rig->AnimateSwing(ERVWeaponPhase::Windup, 0.06f, 0.06f, 0.07f, 0.16f);
+		const FVector WindupDir = ArmDir();
+		Rig->AnimateSwing(ERVWeaponPhase::Active, 0.07f, 0.06f, 0.07f, 0.16f);
+		const FVector ActiveEndDir = ArmDir();
+		Rig->AnimateSwing(ERVWeaponPhase::Idle, 0.0f, 0.06f, 0.07f, 0.16f);
+
+		// 前摇：手在身后（-X）且高于肩（+Z）；出手末：手在身前（+X）且低于肩（-Z）
+		Check(WindupDir.X < -0.5f && WindupDir.Z > 0.1f && ActiveEndDir.X > 0.5f && ActiveEndDir.Z < -0.1f,
+			TEXT("swing-back-then-forward"),
+			FString::Printf(TEXT("windup=(%.2f,%.2f) activeEnd=(%.2f,%.2f)"),
+				WindupDir.X, WindupDir.Z, ActiveEndDir.X, ActiveEndDir.Z));
+	}
+	else
+	{
+		Check(false, TEXT("swing-back-then-forward"), TEXT("no rig"));
+	}
+
+	// --- 10b. 朝向翻转走 X 镜像：持刀手仍在相机一侧（-Y），挥砍方向跟着前后对调 ---
+	// 旧的实现是把 VisualRoot 转 180°，那样 armR(y=-17) 会转到 +Y，剑整个被身体挡住。
+	if (Rig)
+	{
+		Rig->SetMirrored(true);
+		float SideY = 0.0f;
+		if (const USceneComponent* Arm = Rig->GetPart(TEXT("armR")))
+		{
+			if (const USceneComponent* Torso = Rig->GetPart(TEXT("torso")))
+			{
+				SideY = Arm->GetComponentLocation().Y - Torso->GetComponentLocation().Y;
+			}
+		}
+		Rig->AnimateSwing(ERVWeaponPhase::Windup, 0.06f, 0.06f, 0.07f, 0.16f);
+		FVector LeftWindup = FVector::ZeroVector;
+		if (const USceneComponent* Arm = Rig->GetPart(TEXT("armR")))
+		{
+			LeftWindup = Arm->GetRelativeTransform().TransformVectorNoScale(FVector(0.0f, 0.0f, -1.0f));
+		}
+		Rig->AnimateSwing(ERVWeaponPhase::Idle, 0.0f, 0.06f, 0.07f, 0.16f);
+		Rig->SetMirrored(false);
+
+		Check(SideY < -10.0f && LeftWindup.X > 0.5f && LeftWindup.Z > 0.1f,
+			TEXT("mirror-keeps-sword-arm-near"),
+			FString::Printf(TEXT("armSideY=%.1f leftWindup=(%.2f,%.2f)"), SideY, LeftWindup.X, LeftWindup.Z));
+	}
+	else
+	{
+		Check(false, TEXT("mirror-keeps-sword-arm-near"), TEXT("no rig"));
+	}
+
+	// --- 11. 弧线：判定窗口内生成，离开窗口 0.25s 后全部消失 ---
+	if (Rig && FxPool)
+	{
+		FxPool->ClearAll();
+		Rig->AnimateSwing(ERVWeaponPhase::Active, 0.0f, 0.06f, 0.07f, 0.16f);
+		Rig->AnimateSwing(ERVWeaponPhase::Active, 0.02f, 0.06f, 0.07f, 0.16f);
+		const int32 TrailLive = FxPool->GetLiveCount();
+		Rig->AnimateSwing(ERVWeaponPhase::Idle, 0.0f, 0.06f, 0.07f, 0.16f);
+		FxPool->StepFx(0.25f);
+		Check(TrailLive > 0 && FxPool->GetLiveCount() == 0, TEXT("trail-spawns-and-expires"),
+			FString::Printf(TEXT("live=%d then %d"), TrailLive, FxPool->GetLiveCount()));
+	}
+	else
+	{
+		Check(false, TEXT("trail-spawns-and-expires"), TEXT("no rig or pool"));
+	}
+
+	// --- 12. 命中火花：一次真实命中至少溅出 4 个 ---
+	if (FxPool)
+	{
+		const int32 SparksBefore = FxPool->GetTotalSpawned();
+		ResetAll();
+		W->QueueAttack();
+		Tick1(60);
+		const int32 Sparks = FxPool->GetTotalSpawned() - SparksBefore;
+		Check(Sparks >= 4, TEXT("hit-spawns-sparks"), FString::Printf(TEXT("sparks=%d"), Sparks));
+	}
+	else
+	{
+		Check(false, TEXT("hit-spawns-sparks"), TEXT("no pool"));
+	}
+
+	// --- 13. 旧部件表（没有 rot 字段）仍然能解析，且基础旋转为零 ---
+	{
+		FRVArtSpec Legacy;
+		const bool bLoaded = RVArtLibrary::LoadSpec(TEXT("player"), Legacy);
+		bool bAllZero = bLoaded && Legacy.Parts.Num() > 0;
+		for (const FRVArtPart& Part : Legacy.Parts)
+		{
+			if (!Part.Rotation.IsZero())
+			{
+				bAllZero = false;
+			}
+		}
+		Check(bAllZero, TEXT("legacy-spec-without-rot"),
+			FString::Printf(TEXT("parts=%d"), Legacy.Parts.Num()));
+	}
+
+	// --- 14. 四把武器的部件表都能解析 ---
+	{
+		static const TCHAR* WeaponSpecs[] = {
+			TEXT("weapon_shortsword"), TEXT("weapon_greatsword"), TEXT("weapon_bow"), TEXT("weapon_shield") };
+		bool bAllOk = true;
+		int32 TotalParts = 0;
+		for (const TCHAR* Name : WeaponSpecs)
+		{
+			FRVArtSpec Spec;
+			if (!RVArtLibrary::LoadSpec(Name, Spec) || Spec.Parts.Num() == 0)
+			{
+				bAllOk = false;
+			}
+			else
+			{
+				TotalParts += Spec.Parts.Num();
+			}
+		}
+		Check(bAllOk, TEXT("all-weapon-specs-load"),
+			FString::Printf(TEXT("%d specs, %d parts"), UE_ARRAY_COUNT(WeaponSpecs), TotalParts));
+	}
+
 	// 交还控制权
 	Player->bSimulatedInput = false;
 	M->SetSimulatedExternal(false);
@@ -1431,9 +1599,14 @@ void ARVGameMode::TakeShot()
 		return;
 	}
 
+	RequestShot(ShotName);
+}
+
+void ARVGameMode::RequestShot(const FString& Name)
+{
 	FScreenshotRequest::RequestScreenshot(
-		FPaths::ProjectSavedDir() / (ShotName + TEXT(".png")), false, false);
-	UE_LOG(LogRV, Display, TEXT("[RV] screenshot %s at frame %d"), *ShotName, FrameCount);
+		FPaths::ProjectSavedDir() / (Name + TEXT(".png")), false, false);
+	UE_LOG(LogRV, Display, TEXT("[RV] screenshot %s at frame %d"), *Name, FrameCount);
 }
 
 void ARVGameMode::DoQuit()
@@ -1441,4 +1614,107 @@ void ARVGameMode::DoQuit()
 	UE_LOG(LogRV, Display, TEXT("RV_EXIT_BEGIN"));
 	UKismetSystemLibrary::QuitGame(this, GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr,
 		EQuitPreference::Quit, false);
+}
+
+// ---------------------------------------------------------------- B2 武器验收机位
+
+void ARVGameMode::RunArmsShots()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Weapon || !Player->Move || !Player->ArtRig)
+	{
+		UE_LOG(LogRV, Error, TEXT("[RV] arms shots: missing player"));
+		return;
+	}
+
+	URVWeaponComponent* W = Player->Weapon;
+	URVArtRigComponent* Rig = Player->ArtRig;
+	const FVector Hand(0.0f, 0.0f, -56.0f);
+	const FVector Forearm(0.0f, 0.0f, -30.0f);
+
+	// 让武器按真实时间自己走，三个阶段各拉长到 1s：姿态先稳定下来再拍。
+	// （第一版是探针手动步进 + 定时器截图，结果定时器在角色 Tick 之后触发，
+	//   拍到的是上一帧的姿态，怎么看都像方向反了。）
+	Player->bSimulatedInput = true;
+	Player->Move->SetSimulatedExternal(true);
+	W->SetSimulatedExternal(false);
+	W->AdvanceScale = 0.0f;
+	bHitStopEnabled = false;
+
+	FRVAttackDef Slow;
+	Slow.Damage = 0.0f;
+	Slow.Windup = 1.0f;
+	Slow.Active = 1.0f;
+	Slow.Recovery = 1.0f;
+	Slow.ComboCancelStart = 999.0f;
+	Slow.HitboxOffset = FVector(5000.0f, 0.0f, 0.0f);   // 打不到东西，这几张只看姿态
+	Slow.HitboxSize = FVector(10.0f, 10.0f, 10.0f);
+	Slow.Knockback = 0.0f;
+	Slow.HitStop = 0.0f;
+	TArray<FRVAttackDef> Defs;
+	Defs.Add(Slow);
+	W->SetAttackDefs(Defs);
+	W->ComboResetTime = 999.0f;
+
+	auto At = [this](float Delay, TFunction<void()> Fn)
+	{
+		FTimerHandle Handle;
+		GetWorldTimerManager().SetTimer(
+			Handle, FTimerDelegate::CreateWeakLambda(this, [Fn]() { Fn(); }), Delay, false);
+	};
+
+	// 每张图都把此刻的姿态打出来，和截图左右对照（世界 +X 在屏幕左侧，见 HUD 投影公式）
+	auto Shot = [this, W, Rig, Player](const TCHAR* Name)
+	{
+		FVector ArmDir = FVector::ZeroVector;
+		if (const USceneComponent* Arm = Rig->GetPart(TEXT("armR")))
+		{
+			ArmDir = Arm->GetComponentTransform().TransformVectorNoScale(FVector(0.0f, 0.0f, -1.0f));
+		}
+		UE_LOG(LogRV, Display,
+			TEXT("[RV] arms shot %s: phase=%d facing=%d armDir=(%.2f,%.2f) fxLive=%d"),
+			Name, static_cast<int32>(W->GetPhase()),
+			Player->Move ? Player->Move->GetFacing() : 0, ArmDir.X, ArmDir.Z,
+			FxPool ? FxPool->GetLiveCount() : -1);
+		RequestShot(Name);
+	};
+
+	At(0.05f, [W]() { W->QueueAttack(); });
+	At(0.90f, [Shot]() { Shot(TEXT("Art_B2_1_windup")); });     // 前摇末：刀举在身后上方
+	At(1.90f, [Shot]() { Shot(TEXT("Art_B2_2_active")); });     // 判定窗口末：刀劈到身前
+	At(2.70f, [Shot]() { Shot(TEXT("Art_B2_3_recovery")); });   // 后摇中后段：收招
+	At(3.10f, [W, Rig, Hand]()
+	{
+		W->ResetWeapon();
+		Rig->AttachSpec(TEXT("armR"), TEXT("weapon_greatsword"), Hand);
+	});
+	At(3.40f, [Shot]() { Shot(TEXT("Art_B2_4_greatsword")); });
+	// 副手（armL, y=+17）在远离相机的一侧，直接挂上去会被身体挡住。
+	// 约定：副手物件用 −Y 偏移拉到相机这一侧（armL 枢轴 y=+17 → 物件中心 y≈-30，
+	// 压在躯干近侧面 y=-11 和持刀手 y=-23.5 之前）。X 镜像不翻 Y，所以左右朝向都成立。
+	const FVector CameraSide(0.0f, -47.0f, 0.0f);
+	At(3.70f, [Rig, Hand, CameraSide]()
+	{
+		Rig->AttachSpec(TEXT("armL"), TEXT("weapon_bow"), Hand + FVector(16.0f, 0.0f, 0.0f) + CameraSide);
+	});
+	At(4.00f, [Shot]() { Shot(TEXT("Art_B2_5_bow")); });
+	At(4.30f, [Rig, Forearm, CameraSide]()
+	{
+		Rig->AttachSpec(TEXT("armL"), TEXT("weapon_shield"),
+			Forearm + FVector(18.0f, 0.0f, 0.0f) + CameraSide);
+	});
+	At(4.60f, [Shot]() { Shot(TEXT("Art_B2_6_shield")); });
+
+	// 面朝左：验证 X 镜像后持刀手仍在近侧、挥砍方向没反
+	At(4.90f, [Player, Rig]()
+	{
+		Player->Move->SetFacing(-1);
+		Rig->SetMirrored(true);
+	});
+	At(5.20f, [Shot]() { Shot(TEXT("Art_B2_7_shield_left")); });
+	// 盾会挡住前挥的手臂，换回大剑再拍挥砍
+	At(5.30f, [Rig, Hand]() { Rig->AttachSpec(TEXT("armR"), TEXT("weapon_greatsword"), Hand); });
+	At(5.50f, [W]() { W->QueueAttack(); });
+	At(6.35f, [Shot]() { Shot(TEXT("Art_B2_8_left_windup")); });
+	At(7.35f, [Shot]() { Shot(TEXT("Art_B2_9_left_active")); });
 }

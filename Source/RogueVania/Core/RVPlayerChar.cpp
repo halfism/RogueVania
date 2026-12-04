@@ -11,6 +11,7 @@
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/CommandLine.h"
 #include "RogueVania.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -106,13 +107,21 @@ void ARVPlayerChar::BeginPlay()
 		RespawnPoint = GetActorLocation();
 	}
 
-	// 美术：部件化方块骨架接管外观，旧的整块 Cube 隐藏掉
-	if (ArtRig)
+	// 美术：部件化方块骨架接管外观，旧的整块 Cube 隐藏掉。
+	// -rvnoart 是回退开关：骨架建失败或想看旧观感时，整块 Cube 保持可见。
+	const bool bNoArt = FParse::Param(FCommandLine::Get(), TEXT("rvnoart"));
+	if (ArtRig && !bNoArt)
 	{
 		if (ArtRig->Build(TEXT("player"), VisualRoot, -RVBodyHalfHeight))
 		{
+			bArtRigActive = true;
 			Body->SetVisibility(false);
 			Visor->SetVisibility(false);
+
+			// 武器挂在持刀手上。刀身沿手臂方向（-Z），所以前摇是往后举、出手是往前劈。
+			FString WeaponSpec = TEXT("weapon_shortsword");
+			FParse::Value(FCommandLine::Get(), TEXT("rvweapon="), WeaponSpec);
+			ArtRig->AttachSpec(TEXT("armR"), WeaponSpec, FVector(0.0f, 0.0f, -56.0f));
 		}
 	}
 }
@@ -158,6 +167,7 @@ void ARVPlayerChar::ReceiveHit(const FRVHitInfo& Info)
 	if (ArtRig)
 	{
 		ArtRig->SetFlash(1.0f);
+		ArtRig->TriggerHurt();
 	}
 	if (Move)
 	{
@@ -241,6 +251,9 @@ void ARVPlayerChar::AnimateArt(float DeltaSeconds)
 	}
 
 	AnimTime += DeltaSeconds;
+
+	// 后仰 / 倒地这类由时间推的动画，先走一步
+	ArtRig->StepArt(DeltaSeconds);
 
 	const float Speed01 = FMath::Clamp(FMath::Abs(Move->GetRVVelocity().X) / 750.0f, 0.0f, 1.0f);
 	const bool bRolling = Move->IsRolling();
@@ -368,6 +381,19 @@ void ARVPlayerChar::ApplyFacing()
 		return;
 	}
 	const int32 Facing = Move->GetFacing();
+
+	if (bArtRigActive && ArtRig)
+	{
+		// 骨架自己沿 X 镜像（深度不变，持刀手永远在近侧）；VisualRoot 必须保持 0°
+		ArtRig->SetMirrored(Facing < 0);
+		if (!FMath::IsNearlyZero(VisualRoot->GetRelativeRotation().Yaw, 0.1f))
+		{
+			VisualRoot->SetRelativeRotation(FRotator::ZeroRotator);
+		}
+		return;
+	}
+
+	// -rvnoart 回退路径：旧的整块 Cube 还是转 180°
 	const float Yaw = (Facing >= 0) ? 0.0f : 180.0f;
 	if (!FMath::IsNearlyEqual(VisualRoot->GetRelativeRotation().Yaw, Yaw, 0.1f))
 	{

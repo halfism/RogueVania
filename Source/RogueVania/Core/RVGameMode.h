@@ -10,6 +10,7 @@ class ARVPixelRig;
 class ARVDummy;
 class ARVLevelBuilder;
 class ARVEnemy;
+class ARVFxPool;
 
 UCLASS()
 class ROGUEVANIA_API ARVGameMode : public AGameModeBase
@@ -52,6 +53,7 @@ public:
 	ARVDummy* GetBackDummy() const { return BackDummy; }
 
 	ARVLevelBuilder* GetLevelBuilder() const { return LevelBuilder; }
+	ARVFxPool* GetFxPool() const { return FxPool; }
 	const FRVLevelLayout& GetLayout() const { return Layout; }
 	int32 GetEnemyCount() const { return Enemies.Num(); }
 
@@ -75,6 +77,10 @@ protected:
 	void RunM4Probe();
 	void TakeShot();
 	void DoQuit();
+
+	/** B2 验收：短剑三阶段 + 四把武器各拍一张。 */
+	void RunArmsShots();
+	void RequestShot(const FString& Name);
 
 	/** 往直通房间里撒敌人（按布局种子确定性地撒）。 */
 	void SpawnEnemies(int32 Seed);
@@ -100,6 +106,9 @@ protected:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ARVEnemy>> Enemies;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ARVFxPool> FxPool;
 
 	/** 截图文件名，按里程碑区分。 */
 	FString ShotName = TEXT("Shot");

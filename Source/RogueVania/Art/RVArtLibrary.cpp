@@ -1,6 +1,7 @@
 #include "Art/RVArtTypes.h"
 
 #include "Dom/JsonObject.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "RogueVania.h"
@@ -18,6 +19,20 @@ namespace
 		Out.X = static_cast<float>(Arr[0]->AsNumber());
 		Out.Y = static_cast<float>(Arr[1]->AsNumber());
 		Out.Z = static_cast<float>(Arr[2]->AsNumber());
+		return true;
+	}
+
+	/** rot 写 [pitch, yaw, roll]（度）。字段缺省就不转，旧 JSON 不受影响。 */
+	bool ReadRot(const TSharedPtr<FJsonObject>& Obj, FRotator& Out)
+	{
+		const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+		if (!Obj.IsValid() || !Obj->TryGetArrayField(TEXT("rot"), Arr) || !Arr || Arr->Num() < 3)
+		{
+			return false;
+		}
+		Out.Pitch = static_cast<float>((*Arr)[0]->AsNumber());
+		Out.Yaw = static_cast<float>((*Arr)[1]->AsNumber());
+		Out.Roll = static_cast<float>((*Arr)[2]->AsNumber());
 		return true;
 	}
 
@@ -82,6 +97,7 @@ namespace
 			{
 				ReadVec(*PivotArr, Part.Pivot);
 			}
+			ReadRot(PartObj, Part.Rotation);
 
 			const TArray<TSharedPtr<FJsonValue>>* BoxesArr = nullptr;
 			if (PartObj->TryGetArrayField(TEXT("boxes"), BoxesArr) && BoxesArr)
@@ -104,12 +120,13 @@ namespace
 					{
 						ReadVec(*SArr, Box.Size);
 					}
-					FString RoleStr;
-					if (BoxObj->TryGetStringField(TEXT("role"), RoleStr))
-					{
-						Box.Role = FName(*RoleStr);
-					}
-					Part.Boxes.Add(Box);
+				FString RoleStr;
+				if (BoxObj->TryGetStringField(TEXT("role"), RoleStr))
+				{
+					Box.Role = FName(*RoleStr);
+				}
+				ReadRot(BoxObj, Box.Rotation);
+				Part.Boxes.Add(Box);
 				}
 			}
 
@@ -120,14 +137,28 @@ namespace
 	}
 }
 
+namespace
+{
+	/** 同一个 spec 只解析一次。改 JSON 之后用 rv.reloadart 清掉。 */
+	TMap<FString, FRVArtSpec> GSpecCache;
+
+	FAutoConsoleCommand RVReloadArtCmd(
+		TEXT("rv.reloadart"),
+		TEXT("清掉 Content/Art/*.json 的解析缓存（已经建好的骨架不会重建）。"),
+		FConsoleCommandDelegate::CreateStatic(&RVArtLibrary::ClearCache));
+}
+
 namespace RVArtLibrary
 {
+	void ClearCache()
+	{
+		GSpecCache.Reset();
+		UE_LOG(LogRV, Display, TEXT("[RV] art spec cache cleared"));
+	}
+
 	bool LoadSpec(const FString& SpecName, FRVArtSpec& OutSpec)
 	{
-		// 同一个 spec 只解析一次
-		static TMap<FString, FRVArtSpec> Cache;
-
-		if (const FRVArtSpec* Cached = Cache.Find(SpecName))
+		if (const FRVArtSpec* Cached = GSpecCache.Find(SpecName))
 		{
 			OutSpec = *Cached;
 			return true;
@@ -148,7 +179,7 @@ namespace RVArtLibrary
 			return false;
 		}
 
-		Cache.Add(SpecName, Spec);
+		GSpecCache.Add(SpecName, Spec);
 		OutSpec = Spec;
 		return true;
 	}

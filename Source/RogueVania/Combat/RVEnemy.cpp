@@ -9,6 +9,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/CommandLine.h"
 #include "RogueVania.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -124,9 +125,11 @@ void ARVEnemy::BeginPlay()
 		}
 	}
 
-	// 美术：部件化方块骨架接管外观
-	if (ArtRig && ArtRig->Build(TEXT("enemy"), VisualRoot, -80.0f))
+	// 美术：部件化方块骨架接管外观。-rvnoart 是回退开关。
+	const bool bNoArt = FParse::Param(FCommandLine::Get(), TEXT("rvnoart"));
+	if (ArtRig && !bNoArt && ArtRig->Build(TEXT("enemy"), VisualRoot, -80.0f))
 	{
+		bArtRigActive = true;
 		Body->SetVisibility(false);
 		Eye->SetVisibility(false);
 	}
@@ -251,8 +254,20 @@ void ARVEnemy::StepFixed(float Dt)
 
 	if (VisualRoot)
 	{
-		const float Yaw = (Move->GetFacing() >= 0) ? 0.0f : 180.0f;
-		VisualRoot->SetRelativeRotation(FRotator(0.0f, Yaw, 0.0f));
+		if (bArtRigActive && ArtRig)
+		{
+			// 骨架自己沿 X 镜像，VisualRoot 保持 0°（转 180° 会把近侧手转到身后）
+			ArtRig->SetMirrored(Move->GetFacing() < 0);
+			if (!FMath::IsNearlyZero(VisualRoot->GetRelativeRotation().Yaw, 0.1f))
+			{
+				VisualRoot->SetRelativeRotation(FRotator::ZeroRotator);
+			}
+		}
+		else
+		{
+			const float Yaw = (Move->GetFacing() >= 0) ? 0.0f : 180.0f;
+			VisualRoot->SetRelativeRotation(FRotator(0.0f, Yaw, 0.0f));
+		}
 	}
 
 	Move->SetInput(Input);
@@ -271,6 +286,8 @@ void ARVEnemy::UpdateVisuals(float DeltaSeconds)
 
 	if (ArtRig)
 	{
+		ArtRig->StepArt(DeltaSeconds);
+
 		if (Move)
 		{
 			const float Speed01 = FMath::Clamp(FMath::Abs(Move->GetRVVelocity().X) / 750.0f, 0.0f, 1.0f);
@@ -326,6 +343,10 @@ void ARVEnemy::ReceiveHit(const FRVHitInfo& Info)
 
 	Health = FMath::Max(0.0f, Health - Info.Damage);
 	HurtTimer = RVEnemyHurtTime;
+	if (ArtRig)
+	{
+		ArtRig->TriggerHurt();
+	}
 
 	// 被打断：抬手/挥击直接取消，这是"打得好有反馈"的关键
 	if (Weapon)

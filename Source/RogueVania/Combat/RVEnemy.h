@@ -78,6 +78,9 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVArtRigComponent> ArtRig;
 
+	/** 骨架建成功时置 true：朝向翻转走 rig 的 X 镜像，VisualRoot 不再转 180°。 */
+	bool bArtRigActive = false;
+
 	UPROPERTY(EditAnywhere, Category = "RV")
 	float MaxHealth = 30.0f;
 
