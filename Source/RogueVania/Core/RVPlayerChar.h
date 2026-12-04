@@ -10,6 +10,7 @@ class UStaticMeshComponent;
 class USceneComponent;
 class URVMovementComponent;
 class URVWeaponComponent;
+class URVArtRigComponent;
 
 UCLASS()
 class ROGUEVANIA_API ARVPlayerChar : public APawn, public IRVDamageable
@@ -53,6 +54,10 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVWeaponComponent> Weapon;
 
+	/** 部件化方块骨架：Content/Art/player.json */
+	UPROPERTY(VisibleAnywhere, Category = "RV")
+	TObjectPtr<URVArtRigComponent> ArtRig;
+
 	/** 探针接管输入时置 true，跳过键盘轮询与朝向更新。 */
 	bool bSimulatedInput = false;
 
@@ -72,11 +77,13 @@ public:
 private:
 	void PollInput(float DeltaSeconds);
 	void ApplyFacing();
+	void AnimateArt(float DeltaSeconds);
 	void TickTunePanel(float DeltaSeconds, class APlayerController* PC);
 
 	float Health = 100.0f;
 	float InvulnTimer = 0.0f;
 	float FlashTimer = 0.0f;
+	float AnimTime = 0.0f;
 	FVector RespawnPoint = FVector::ZeroVector;
 
 	UPROPERTY(Transient)

@@ -2,6 +2,7 @@
 
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Art/RVArtRigComponent.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVMovementComponent.h"
 #include "Engine/StaticMesh.h"
@@ -68,6 +69,7 @@ ARVEnemy::ARVEnemy()
 	Move->CapsuleHalfHeight = 80.0f;
 
 	Weapon = CreateDefaultSubobject<URVWeaponComponent>(TEXT("Weapon"));
+	ArtRig = CreateDefaultSubobject<URVArtRigComponent>(TEXT("ArtRig"));
 }
 
 void ARVEnemy::BeginPlay()
@@ -120,6 +122,13 @@ void ARVEnemy::BeginPlay()
 			EyeMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.95f, 0.35f));
 			Eye->SetMaterial(0, EyeMID);
 		}
+	}
+
+	// 美术：部件化方块骨架接管外观
+	if (ArtRig && ArtRig->Build(TEXT("enemy"), VisualRoot, -80.0f))
+	{
+		Body->SetVisibility(false);
+		Eye->SetVisibility(false);
 	}
 }
 
@@ -258,29 +267,54 @@ bool ARVEnemy::IsTelegraphing() const
 
 void ARVEnemy::UpdateVisuals(float DeltaSeconds)
 {
+	AnimTime += DeltaSeconds;
+
+	if (ArtRig)
+	{
+		if (Move)
+		{
+			const float Speed01 = FMath::Clamp(FMath::Abs(Move->GetRVVelocity().X) / 750.0f, 0.0f, 1.0f);
+			ArtRig->AnimateLocomotion(AnimTime, Speed01, !Move->IsOnGround(), Move->GetRVVelocity().Z,
+				false, 0.0f);
+		}
+		if (Weapon && Weapon->GetPhase() != ERVWeaponPhase::Idle)
+		{
+			const FRVAttackDef& Def = Weapon->GetAttackDef(0);
+			ArtRig->AnimateSwing(Weapon->GetPhase(), Weapon->GetPhaseTime(),
+				Def.Windup, Def.Active, Def.Recovery);
+		}
+
+		if (State == ERVEnemyState::Dead)
+		{
+			ArtRig->SetDead(true);
+		}
+		else if (HurtTimer > 0.0f)
+		{
+			ArtRig->SetFlash(1.0f);
+		}
+		else if (Weapon && Weapon->GetPhase() == ERVWeaponPhase::Windup)
+		{
+			// 前摇可读：越接近出手越亮
+			const FRVAttackDef& Def = Weapon->GetAttackDef(0);
+			const float T = FMath::Clamp(Weapon->GetPhaseTime() / FMath::Max(0.01f, Def.Windup), 0.0f, 1.0f);
+			ArtRig->SetFlash(T, FLinearColor(1.0f, 0.85f, 0.25f));
+		}
+		else
+		{
+			ArtRig->SetFlash(0.0f);
+		}
+	}
+
 	if (!BodyMID)
 	{
 		return;
 	}
 
-	FLinearColor Color = BaseColor;
+	// 旧的整块 Cube 已经隐藏，这段只是保持兼容
 	if (State == ERVEnemyState::Dead)
 	{
-		Color = FLinearColor(0.12f, 0.09f, 0.10f);
+		BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.12f, 0.09f, 0.10f));
 	}
-	else if (HurtTimer > 0.0f)
-	{
-		Color = FLinearColor::White;
-	}
-	else if (Weapon && Weapon->GetPhase() == ERVWeaponPhase::Windup)
-	{
-		// 前摇可读：越接近出手越红
-		const FRVAttackDef& Def = Weapon->GetAttackDef(0);
-		const float T = FMath::Clamp(Weapon->GetPhaseTime() / FMath::Max(0.01f, Def.Windup), 0.0f, 1.0f);
-		Color = FMath::Lerp(BaseColor, FLinearColor(1.0f, 0.85f, 0.25f), T);
-	}
-
-	BodyMID->SetVectorParameterValue(TEXT("Tint"), Color);
 }
 
 void ARVEnemy::ReceiveHit(const FRVHitInfo& Info)

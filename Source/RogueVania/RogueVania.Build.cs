@@ -19,7 +19,8 @@ public class RogueVania : ModuleRules
 			"InputCore",
 			"RenderCore",
 			"RHI",
-			"ApplicationCore"
+			"ApplicationCore",
+			"Json"   // 美术部件表是 JSON，运行时直接读
 		});
 	}
 }

@@ -2,6 +2,7 @@
 
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Art/RVArtRigComponent.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVGameMode.h"
 #include "Core/RVMovementComponent.h"
@@ -69,6 +70,7 @@ ARVPlayerChar::ARVPlayerChar()
 
 	Move = CreateDefaultSubobject<URVMovementComponent>(TEXT("Move"));
 	Weapon = CreateDefaultSubobject<URVWeaponComponent>(TEXT("Weapon"));
+	ArtRig = CreateDefaultSubobject<URVArtRigComponent>(TEXT("ArtRig"));
 }
 
 void ARVPlayerChar::BeginPlay()
@@ -103,15 +105,30 @@ void ARVPlayerChar::BeginPlay()
 	{
 		RespawnPoint = GetActorLocation();
 	}
+
+	// 美术：部件化方块骨架接管外观，旧的整块 Cube 隐藏掉
+	if (ArtRig)
+	{
+		if (ArtRig->Build(TEXT("player"), VisualRoot, -RVBodyHalfHeight))
+		{
+			Body->SetVisibility(false);
+			Visor->SetVisibility(false);
+		}
+	}
 }
 
 void ARVPlayerChar::ResetHealth()
 {
 	Health = MaxHealth;
 	InvulnTimer = 0.0f;
+	FlashTimer = 0.0f;
 	if (BodyMID)
 	{
 		BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
+	}
+	if (ArtRig)
+	{
+		ArtRig->SetFlash(0.0f);
 	}
 }
 
@@ -137,6 +154,10 @@ void ARVPlayerChar::ReceiveHit(const FRVHitInfo& Info)
 	if (BodyMID)
 	{
 		BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor::White);
+	}
+	if (ArtRig)
+	{
+		ArtRig->SetFlash(1.0f);
 	}
 	if (Move)
 	{
@@ -171,6 +192,7 @@ void ARVPlayerChar::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	StepTimers(DeltaSeconds);
+	AnimateArt(DeltaSeconds);
 
 	if (bSimulatedInput)
 	{
@@ -197,10 +219,44 @@ void ARVPlayerChar::StepTimers(float DeltaSeconds)
 	if (FlashTimer > 0.0f)
 	{
 		FlashTimer = FMath::Max(0.0f, FlashTimer - DeltaSeconds);
-		if (FlashTimer <= 0.0f && BodyMID)
+		if (FlashTimer <= 0.0f)
 		{
-			BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
+			if (BodyMID)
+			{
+				BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
+			}
+			if (ArtRig)
+			{
+				ArtRig->SetFlash(0.0f);
+			}
 		}
+	}
+}
+
+void ARVPlayerChar::AnimateArt(float DeltaSeconds)
+{
+	if (!ArtRig || !Move)
+	{
+		return;
+	}
+
+	AnimTime += DeltaSeconds;
+
+	const float Speed01 = FMath::Clamp(FMath::Abs(Move->GetRVVelocity().X) / 750.0f, 0.0f, 1.0f);
+	const bool bRolling = Move->IsRolling();
+	const float RollAlpha = bRolling
+		? FMath::Clamp(Move->GetRollElapsed() / FMath::Max(0.01f, RVTune::RollTime()), 0.0f, 1.0f)
+		: 0.0f;
+
+	ArtRig->AnimateLocomotion(AnimTime, Speed01, !Move->IsOnGround(), Move->GetRVVelocity().Z,
+		bRolling, RollAlpha);
+
+	// 挥击覆盖持刀手的摆动
+	if (Weapon && Weapon->GetPhase() != ERVWeaponPhase::Idle)
+	{
+		const FRVAttackDef& Def = Weapon->GetAttackDef(Weapon->GetComboIndex());
+		ArtRig->AnimateSwing(Weapon->GetPhase(), Weapon->GetPhaseTime(),
+			Def.Windup, Def.Active, Def.Recovery);
 	}
 }
 

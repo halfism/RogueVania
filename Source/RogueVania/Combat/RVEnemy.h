@@ -12,6 +12,7 @@ class USceneComponent;
 class UMaterialInstanceDynamic;
 class URVMovementComponent;
 class URVWeaponComponent;
+class URVArtRigComponent;
 
 enum class ERVEnemyState : uint8
 {
@@ -73,6 +74,10 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVWeaponComponent> Weapon;
 
+	/** 部件化方块骨架：Content/Art/enemy.json */
+	UPROPERTY(VisibleAnywhere, Category = "RV")
+	TObjectPtr<URVArtRigComponent> ArtRig;
+
 	UPROPERTY(EditAnywhere, Category = "RV")
 	float MaxHealth = 30.0f;
 
@@ -96,6 +101,7 @@ private:
 	float StateTime = 0.0f;
 	float Health = 30.0f;
 	float HurtTimer = 0.0f;
+	float AnimTime = 0.0f;
 	int32 PatrolDir = 1;
 	float Accumulator = 0.0f;
 	bool bSimulated = false;
