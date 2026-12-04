@@ -3,10 +3,12 @@
 #include "CoreMinimal.h"
 #include "Combat/RVCombatTypes.h"
 #include "GameFramework/GameModeBase.h"
+#include "Level/RVLevelTypes.h"
 #include "RVGameMode.generated.h"
 
 class ARVPixelRig;
 class ARVDummy;
+class ARVLevelBuilder;
 
 UCLASS()
 class ROGUEVANIA_API ARVGameMode : public AGameModeBase
@@ -48,10 +50,14 @@ public:
 	ARVDummy* GetFrontDummy() const { return FrontDummy; }
 	ARVDummy* GetBackDummy() const { return BackDummy; }
 
+	ARVLevelBuilder* GetLevelBuilder() const { return LevelBuilder; }
+	const FRVLevelLayout& GetLayout() const { return Layout; }
+
 protected:
 	void SpawnRig();
 	void BuildM0Scene();
 	void BuildSandbox();
+	void BuildGeneratedLevel(int32 Seed);
 
 	/** 带碰撞的地形方块。Size 单位 uu。 */
 	void AddBlock(const FVector& Center, const FVector& Size, const FLinearColor& Tint);
@@ -63,6 +69,7 @@ protected:
 	void RunProbe();
 	void RunM1Probe();
 	void RunM2Probe();
+	void RunM3Probe();
 	void TakeShot();
 	void DoQuit();
 
@@ -79,6 +86,11 @@ protected:
 
 	ARVDummy* FrontDummy = nullptr;
 	ARVDummy* BackDummy = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<ARVLevelBuilder> LevelBuilder;
+
+	FRVLevelLayout Layout;
 
 	/** 截图文件名，按里程碑区分。 */
 	FString ShotName = TEXT("Shot");

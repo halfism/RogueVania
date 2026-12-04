@@ -17,6 +17,9 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Level/RVLevelBuilder.h"
+#include "Level/RVLevelGenerator.h"
+#include "Level/RVRoomLibrary.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Misc/App.h"
@@ -107,6 +110,41 @@ void ARVGameMode::BeginPlay()
 		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunProbe, 1.5f, false);
 		GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 2.0f, false);
 		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.5f, false);
+		return;
+	}
+
+	const bool bM3Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm3probe"));
+
+	// M1/M2 用手搭的沙盒；正常游玩和 M3 走程序化关卡。
+	if (!bM1Probe && !bM2Probe)
+	{
+		ShotName = bM3Probe ? TEXT("M3_Level") : TEXT("Level");
+
+		int32 Seed = 2026;
+		FParse::Value(FCommandLine::Get(), TEXT("rvseed="), Seed);
+		BuildGeneratedLevel(Seed);
+
+		CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
+		if (PixelRig)
+		{
+			PixelRig->SetFocusPoint(CamFocus);
+		}
+		if (!PlacePlayer())
+		{
+			FTimerHandle HPlace;
+			GetWorldTimerManager().SetTimer(
+				HPlace, FTimerDelegate::CreateWeakLambda(this, [this] { PlacePlayer(); }), 0.1f, false);
+		}
+
+		if (bM3Probe)
+		{
+			FTimerHandle HProbe;
+			FTimerHandle HShot;
+			FTimerHandle HQuit;
+			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM3Probe, 0.35f, false);
+			GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 1.2f, false);
+			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 2.4f, false);
+		}
 		return;
 	}
 
@@ -314,8 +352,35 @@ void ARVGameMode::BuildSandbox()
 		ARVDummy::StaticClass(), SpawnPoint + FVector(-85.0f, 0.0f, -40.0f), FRotator::ZeroRotator, Params);
 }
 
-void ARVGameMode::TriggerHitStop(float Duration, float Scale)
+void ARVGameMode::BuildGeneratedLevel(int32 Seed)
 {
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	Layout = RVLevelGenerator::Generate(Seed, 8);
+
+	FString Error;
+	if (!RVLevelGenerator::Validate(Layout, Error))
+	{
+		UE_LOG(LogRV, Error, TEXT("[RV] layout invalid (seed=%d): %s"), Seed, *Error);
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	LevelBuilder = World->SpawnActor<ARVLevelBuilder>(
+		ARVLevelBuilder::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (LevelBuilder)
+	{
+		LevelBuilder->BuildLevel(Layout);
+	}
+
+	SpawnPoint = Layout.PlayerStart;
+}
+
+void ARVGameMode::TriggerHitStop(float Duration, float Scale){
 	if (!bHitStopEnabled || Duration <= 0.0f)
 	{
 		return;
@@ -927,6 +992,131 @@ void ARVGameMode::RunM2Probe()
 	GetWorldTimerManager().SetTimer(
 		HDemo, FTimerDelegate::CreateWeakLambda(this, [W] { W->QueueAttack(); }), 0.30f, false);
 	GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 0.40f, false);
+}
+
+// ---------------------------------------------------------------- M3 探针
+
+void ARVGameMode::RunM3Probe()
+{
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVPROBE_M3] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVPROBE_M3] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	// --- 1. 房间库自检 ---
+	TArray<FString> Problems;
+	RVRoomLibrary::Validate(Problems);
+	Check(Problems.Num() == 0, TEXT("room-library-valid"),
+		Problems.Num() > 0 ? Problems[0] : FString::Printf(TEXT("%d chunks"), RVRoomLibrary::Chunks().Num()));
+
+	// --- 2. 同种子必须完全一致 ---
+	const FRVLevelLayout A = RVLevelGenerator::Generate(2026, 8);
+	const FRVLevelLayout B = RVLevelGenerator::Generate(2026, 8);
+	Check(A.HashLayout() == B.HashLayout(), TEXT("same-seed-same-layout"),
+		FString::Printf(TEXT("0x%08X vs 0x%08X"), A.HashLayout(), B.HashLayout()));
+
+	// --- 3. 不同种子应当不同 ---
+	const FRVLevelLayout C = RVLevelGenerator::Generate(9999, 8);
+	Check(C.HashLayout() != A.HashLayout(), TEXT("different-seed-differs"),
+		FString::Printf(TEXT("0x%08X vs 0x%08X"), C.HashLayout(), A.HashLayout()));
+
+	// --- 4. 单关：门对齐 / 无缝 / 无重叠 / 出生点 ---
+	FString Error;
+	const bool bValid = RVLevelGenerator::Validate(A, Error);
+	Check(bValid, TEXT("layout-valid"), bValid ? TEXT("ok") : Error);
+
+	// --- 5. 连续 50 关全部合法 ---
+	int32 BadCount = 0;
+	FString FirstError;
+	int32 MinRooms = 999;
+	int32 MaxRooms = 0;
+	for (int32 Seed = 1; Seed <= 50; ++Seed)
+	{
+		const FRVLevelLayout Level = RVLevelGenerator::Generate(Seed, 6 + (Seed % 5));
+		MinRooms = FMath::Min(MinRooms, Level.Rooms.Num());
+		MaxRooms = FMath::Max(MaxRooms, Level.Rooms.Num());
+		FString LevelError;
+		if (!RVLevelGenerator::Validate(Level, LevelError))
+		{
+			++BadCount;
+			if (FirstError.IsEmpty())
+			{
+				FirstError = FString::Printf(TEXT("seed %d: %s"), Seed, *LevelError);
+			}
+		}
+	}
+	Check(BadCount == 0, TEXT("50-levels-all-valid"),
+		BadCount == 0
+			? FString::Printf(TEXT("rooms %d..%d"), MinRooms, MaxRooms)
+			: FString::Printf(TEXT("bad=%d %s"), BadCount, *FirstError));
+
+	// --- 6. 几何体确实建出来了 ---
+	const int32 Instances = LevelBuilder ? LevelBuilder->GetBoxCount() : 0;
+	Check(LevelBuilder != nullptr && Instances > 0, TEXT("geometry-built"),
+		FString::Printf(TEXT("%d boxes, %d rooms"), Instances, Layout.Rooms.Num()));
+
+	// --- 7. 合并确实生效：实例数应远小于实心格数 ---
+	int32 SolidCells = 0;
+	for (const FRVRoomPlacement& Room : Layout.Rooms)
+	{
+		const FRVRoomChunk& Chunk = RVRoomLibrary::Chunks()[Room.ChunkIndex];
+		for (int32 Y = 0; Y < Chunk.Height; ++Y)
+		{
+			for (int32 X = 0; X < Chunk.Width; ++X)
+			{
+				if (Chunk.IsSolid(X, Y))
+				{
+					++SolidCells;
+				}
+			}
+		}
+	}
+	Check(Instances < SolidCells && SolidCells > 0, TEXT("row-merge-reduces-boxes"),
+		FString::Printf(TEXT("%d boxes vs %d cells (%.1f%%)"),
+			Instances, SolidCells, SolidCells > 0 ? 100.0f * Instances / SolidCells : 0.0f));
+
+	// --- 8. 出生点落在第一间房里，且不在实心格 ---
+	FString StartError;
+	const bool bStartOk = RVLevelGenerator::Validate(Layout, StartError);
+	Check(bStartOk, TEXT("player-start-valid"),
+		FString::Printf(TEXT("(%.0f, %.0f) %s"), Layout.PlayerStart.X, Layout.PlayerStart.Z,
+			bStartOk ? TEXT("ok") : *StartError));
+
+	// 总览机位：把 1 像素放宽到 16uu，一屏装下整关，专门用来核对房间是否连成一条。
+	// 这是调试视图，正式游玩仍然是 4uu/px。
+	if (PixelRig)
+	{
+		bCameraFollow = false;
+		PixelRig->UUPerPixel = 16.0f;
+		PixelRig->SetupRig();
+		CamFocus = FVector(
+			(Layout.Min.X + Layout.Max.X) * 0.5f * RV_CELL_SIZE,
+			0.0f,
+			(Layout.Min.Y + Layout.Max.Y) * 0.5f * RV_CELL_SIZE);
+		PixelRig->SetFocusPoint(CamFocus);
+	}
+
+	ProbeSummary = FString::Printf(TEXT("M3 probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	if (ProbeFail == 0)
+	{
+		UE_LOG(LogRV, Display, TEXT("RVPROBE_M3_OK pass=%d"), ProbePass);
+	}
+	else
+	{
+		UE_LOG(LogRV, Error, TEXT("RVPROBE_M3_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
+	}
 }
 
 void ARVGameMode::TakeShot()
