@@ -170,7 +170,7 @@ void URVMovementComponent::StepFixed(float Dt)
 	}
 	else
 	{
-		TargetVX = FMath::Clamp(Input.MoveX, -1.0f, 1.0f) * Speed;
+		TargetVX = FMath::Clamp(Input.MoveX, -1.0f, 1.0f) * Speed * SpeedScale;
 		if (FMath::Abs(TargetVX) > FMath::Abs(Velocity.X))
 		{
 			AccelRate = RVTune::Accel();

@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Combat/RVCombatTypes.h"
 #include "Combat/RVDamageable.h"
+#include "Combat/RVEnemyArchetype.h"
 #include "GameFramework/Pawn.h"
 #include "RVEnemy.generated.h"
 
@@ -43,6 +44,19 @@ public:
 	void StepFixed(float Dt);
 	void SetSimulated(bool bIn) { bSimulated = bIn; }
 
+	/**
+	 * 冻结：StepFixed 直接返回，既不决策也不移动（图鉴机位/探针隔离用）。
+	 * 武器组件仍可被外部步进，姿态照样跟着 phase 走。
+	 */
+	void SetFrozen(bool bIn) { bFrozen = bIn; }
+	bool IsFrozen() const { return bFrozen; }
+
+	/** 兵种必须在 BeginPlay 之前定好（骨架是 BeginPlay 里建的）。 */
+	void SetArchetype(ERVEnemyArchetype In) { Archetype = In; }
+	ERVEnemyArchetype GetArchetype() const { return Archetype; }
+	const FRVEnemyArchetype& GetArchetypeData() const { return RVEnemyArchetypes::Get(Archetype); }
+	bool IsRanged() const { return bRanged; }
+
 	// IRVDamageable
 	virtual void ReceiveHit(const FRVHitInfo& Info) override;
 	virtual int32 GetTeam() const override { return 2; }
@@ -75,7 +89,7 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVWeaponComponent> Weapon;
 
-	/** 部件化方块骨架：Content/Art/enemy.json */
+	/** 部件化方块骨架：Content/Art/<兵种>.json（enemy_charger / enemy_thrower / enemy_shield）。 */
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVArtRigComponent> ArtRig;
 
@@ -104,6 +118,11 @@ public:
 
 private:
 	void UpdateVisuals(float DeltaSeconds);
+	/** 观察武器 phase 的跳变：进入 Active 的那一刻远程兵把石块扔出去。 */
+	void UpdateAttackEvents();
+	void SpawnProjectile();
+
+	ERVEnemyArchetype Archetype = ERVEnemyArchetype::Charger;
 
 	ERVEnemyState State = ERVEnemyState::Patrol;
 	float StateTime = 0.0f;
@@ -113,6 +132,9 @@ private:
 	int32 PatrolDir = 1;
 	float Accumulator = 0.0f;
 	bool bSimulated = false;
+	bool bFrozen = false;
+	bool bRanged = false;
+	ERVWeaponPhase LastWeaponPhase = ERVWeaponPhase::Idle;
 
 	FVector HomeLocation = FVector::ZeroVector;
 

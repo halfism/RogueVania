@@ -1,0 +1,34 @@
+{
+	"name": "enemy_shield",
+	"height": 148,
+	"palette": {
+		"body":  [0.26, 0.32, 0.52],
+		"dark":  [0.09, 0.10, 0.16],
+		"trim":  [0.62, 0.50, 0.24],
+		"skin":  [0.40, 0.44, 0.58],
+		"steel": [0.70, 0.72, 0.80],
+		"glow":  [1.00, 0.50, 0.18]
+	},
+	"parts": [
+		{ "id": "torso", "parent": "", "pivot": [0, 0, 0], "color": "body",
+		  "boxes": [
+			{ "c": [0, 0, 92], "s": [52, 34, 56] },
+			{ "c": [0, 0, 114], "s": [58, 36, 14], "role": "steel" },
+			{ "c": [0, 0, 66], "s": [54, 36, 10], "role": "dark" }
+		  ] },
+		{ "id": "head", "parent": "torso", "pivot": [0, 0, 120], "color": "steel",
+		  "boxes": [
+			{ "c": [0, 0, 11], "s": [28, 26, 22] },
+			{ "c": [15, 0, 10], "s": [6, 20, 6], "role": "glow" },
+			{ "c": [0, 0, 24], "s": [8, 10, 8], "role": "trim" }
+		  ] },
+		{ "id": "armL", "parent": "torso", "pivot": [0, 26, 116], "color": "body",
+		  "boxes": [ { "c": [0, 0, -26], "s": [18, 18, 52] } ] },
+		{ "id": "armR", "parent": "torso", "pivot": [0, -26, 116], "color": "body",
+		  "boxes": [ { "c": [0, 0, -26], "s": [18, 18, 52] } ] },
+		{ "id": "legL", "parent": "torso", "pivot": [0, 13, 64], "color": "dark",
+		  "boxes": [ { "c": [0, 0, -32], "s": [20, 20, 64] } ] },
+		{ "id": "legR", "parent": "torso", "pivot": [0, -13, 64], "color": "dark",
+		  "boxes": [ { "c": [0, 0, -32], "s": [20, 20, 64] } ] }
+	]
+}

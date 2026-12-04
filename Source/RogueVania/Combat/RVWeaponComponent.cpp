@@ -271,6 +271,11 @@ void URVWeaponComponent::DoHitQuery()
 	}
 
 	const FRVAttackDef& Def = Attacks[ComboIndex];
+	if (Def.bNoMeleeHitbox)
+	{
+		// 远程出手：这一段没有近战判定框
+		return;
+	}
 	const int32 Facing = GetOwnerFacing();
 	const int32 OwnerTeam = GetOwnerTeam();
 	const FVector Center = Owner->GetActorLocation()

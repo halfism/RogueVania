@@ -64,6 +64,10 @@ public:
 	UPROPERTY(EditAnywhere, Category = "RV")
 	float GroundProbe = 4.0f;
 
+	/** 水平最高速倍率（敌人按 archetype 区分快慢；玩家保持 1）。不影响翻滚距离。 */
+	UPROPERTY(EditAnywhere, Category = "RV")
+	float SpeedScale = 1.0f;
+
 private:
 	void LatchEdges();
 	void UpdateGround();

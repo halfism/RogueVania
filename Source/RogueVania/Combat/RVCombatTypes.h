@@ -32,6 +32,12 @@ struct FRVAttackDef
 
 	/** 命中顿帧时长（真实秒）。 */
 	float HitStop = 0.05f;
+
+	/**
+	 * 只出手不判定：远程敌人用。Active 窗口里不做 Overlap 判定，
+	 * 伤害完全交给投射物（由 ARVEnemy 在进入 Active 的那一刻生成）。
+	 */
+	bool bNoMeleeHitbox = false;
 };
 
 struct FRVHitInfo

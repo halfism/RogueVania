@@ -7,6 +7,8 @@
 #include "Art/RVBlobShadow.h"
 #include "Art/RVFxPool.h"
 #include "Combat/RVEnemy.h"
+#include "Combat/RVEnemyArchetype.h"
+#include "Combat/RVProjectile.h"
 #include "Combat/RVDummy.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVHUD.h"
@@ -110,6 +112,7 @@ void ARVGameMode::BeginPlay()
 	const bool bM1Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm1probe"));
 	const bool bM2Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm2probe"));
 	const bool bArmsShots = FParse::Param(FCommandLine::Get(), TEXT("rvarms"));
+	const bool bMenagerie = FParse::Param(FCommandLine::Get(), TEXT("rvmenagerie"));
 
 	if (bM0Mode)
 	{
@@ -131,7 +134,7 @@ void ARVGameMode::BeginPlay()
 	const bool bM4Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm4probe"));
 
 	// M1/M2 用手搭的沙盒；正常游玩和 M3 走程序化关卡。
-	if (!bM1Probe && !bM2Probe && !bArmsShots)
+	if (!bM1Probe && !bM2Probe && !bArmsShots && !bMenagerie)
 	{
 		ShotName = bM3Probe ? TEXT("M3_Level") : TEXT("Level");
 
@@ -174,7 +177,7 @@ void ARVGameMode::BeginPlay()
 		return;
 	}
 
-	bSpawnDummies = !bM1Probe;
+	bSpawnDummies = !bM1Probe && !bMenagerie;
 	BuildSandbox();
 
 	CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
@@ -219,6 +222,16 @@ void ARVGameMode::BeginPlay()
 		FTimerHandle HQuit;
 		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunArmsShots, 0.35f, false);
 		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 8.2f, false);
+	}
+	else if (bMenagerie)
+	{
+		// B4 图鉴机位：与正式关卡解耦，固定机位拍三只并排
+		ShotName = TEXT("Art_B4");
+		bCameraFollow = false;
+		FTimerHandle HProbe;
+		FTimerHandle HQuit;
+		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunMenagerieShots, 0.35f, false);
+		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.4f, false);
 	}
 }
 
@@ -485,19 +498,81 @@ void ARVGameMode::SpawnEnemies(int32 Seed)
 				0.0f,
 				(Room.Origin.Y + FloorY + 1) * RV_CELL_SIZE + 80.0f);
 
-			FActorSpawnParameters Params;
-			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			ARVEnemy* Enemy = World->SpawnActor<ARVEnemy>(
-				ARVEnemy::StaticClass(), Location, FRotator::ZeroRotator, Params);
+			// 兵种按投放顺序轮转：第 0 只永远是冲锋兵（探针的近战断言依赖它），
+			// 第 1 只投掷兵、第 2 只盾兵。M6 才会换成真正的房间刷怪表。
+			const ERVEnemyArchetype Arch =
+				static_cast<ERVEnemyArchetype>(Enemies.Num() % static_cast<int32>(ERVEnemyArchetype::Count));
+
+			// 骨架在 BeginPlay 里建，兵种必须在 FinishSpawning 之前定好
+			const FTransform SpawnTM(FRotator::ZeroRotator, Location);
+			ARVEnemy* Enemy = World->SpawnActorDeferred<ARVEnemy>(
+				ARVEnemy::StaticClass(), SpawnTM, nullptr, nullptr,
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
 			if (Enemy)
 			{
+				Enemy->SetArchetype(Arch);
 				Enemy->SetHomeLocation(Location);
+				Enemy->FinishSpawning(SpawnTM);
 				Enemies.Add(Enemy);
 			}
 		}
 	}
 
 	UE_LOG(LogRV, Display, TEXT("[RV] spawned %d enemies"), Enemies.Num());
+}
+
+ARVProjectile* ARVGameMode::SpawnProjectile(const FVector& Start, const FVector& Velocity, float Damage,
+	int32 Team, const FString& SpecName)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ARVProjectile* Proj = World->SpawnActor<ARVProjectile>(
+		ARVProjectile::StaticClass(), Start, FRotator::ZeroRotator, Params);
+	if (Proj)
+	{
+		Proj->Init(Velocity, Damage, Team, SpecName);
+		Projectiles.Add(Proj);
+		++ProjectilesSpawned;
+	}
+	return Proj;
+}
+
+void ARVGameMode::StepProjectiles(float Dt)
+{
+	for (int32 i = Projectiles.Num() - 1; i >= 0; --i)
+	{
+		ARVProjectile* Proj = Projectiles[i];
+		if (!IsValid(Proj) || Proj->IsActorBeingDestroyed())
+		{
+			Projectiles.RemoveAt(i);
+			continue;
+		}
+		Proj->SetExternallyStepped(true);
+		Proj->StepFixed(Dt);
+		if (Proj->IsActorBeingDestroyed())
+		{
+			Projectiles.RemoveAt(i);
+		}
+	}
+}
+
+int32 ARVGameMode::GetLiveProjectileCount() const
+{
+	int32 Count = 0;
+	for (const TObjectPtr<ARVProjectile>& Proj : Projectiles)
+	{
+		if (IsValid(Proj) && !Proj->IsActorBeingDestroyed())
+		{
+			++Count;
+		}
+	}
+	return Count;
 }
 
 void ARVGameMode::TriggerHitStop(float Duration, float Scale){
@@ -1468,12 +1543,14 @@ void ARVGameMode::RunM4Probe()
 
 	const float Dt = 1.0f / 120.0f;
 
+	// 主体只推进 E0：E1 现在是投掷兵，跟着一起跑会在近战断言里横插一块石块。
+	// 投射物统一由 StepProjectiles 接管（外部步进），命中时机才可控。
 	auto Step1 = [&]()
 	{
 		Player->StepTimers(Dt);
 		PM->StepFixed(Dt);
 		E0->StepFixed(Dt);
-		E1->StepFixed(Dt);
+		StepProjectiles(Dt);
 	};
 	auto StepN = [&](int32 Count)
 	{
@@ -1481,6 +1558,21 @@ void ARVGameMode::RunM4Probe()
 		{
 			Step1();
 		}
+	};
+	auto StepBoth = [&]()
+	{
+		Player->StepTimers(Dt);
+		PM->StepFixed(Dt);
+		E0->StepFixed(Dt);
+		E1->StepFixed(Dt);
+		StepProjectiles(Dt);
+	};
+	auto StepE1 = [&]()
+	{
+		Player->StepTimers(Dt);
+		PM->StepFixed(Dt);
+		E1->StepFixed(Dt);
+		StepProjectiles(Dt);
 	};
 
 	// --- 1. 数量与存活 ---
@@ -1496,7 +1588,10 @@ void ARVGameMode::RunM4Probe()
 		FString::Printf(TEXT("%d enemies, %d alive"), Enemies.Num(), AliveCount));
 
 	// --- 2. 落地站稳 ---
-	StepN(40);
+	for (int32 i = 0; i < 40; ++i)
+	{
+		StepBoth();
+	}
 	Check(E0->GetMove() && E0->GetMove()->IsOnGround() && E1->GetMove() && E1->GetMove()->IsOnGround(),
 		TEXT("enemies-on-ground"),
 		FString::Printf(TEXT("E0=%d E1=%d"), E0->GetMove() ? (E0->GetMove()->IsOnGround() ? 1 : 0) : -1,
@@ -1571,6 +1666,151 @@ void ARVGameMode::RunM4Probe()
 	if (E1->GetMove())
 	{
 		E1->GetMove()->ResetState(E1Backup);
+	}
+
+	// --- 6b. 兵种按投放顺序轮转：0=冲锋 1=投掷 2=盾 ---
+	{
+		const bool bOrder = Enemies.Num() >= 3
+			&& Enemies[0]->GetArchetype() == ERVEnemyArchetype::Charger
+			&& Enemies[1]->GetArchetype() == ERVEnemyArchetype::Thrower
+			&& Enemies[2]->GetArchetype() == ERVEnemyArchetype::Shield;
+		Check(bOrder, TEXT("archetype-order"),
+			FString::Printf(TEXT("E0=%s E1=%s E2=%s"),
+				Enemies.Num() > 0 ? Enemies[0]->GetArchetypeData().DisplayName : TEXT("-"),
+				Enemies.Num() > 1 ? Enemies[1]->GetArchetypeData().DisplayName : TEXT("-"),
+				Enemies.Num() > 2 ? Enemies[2]->GetArchetypeData().DisplayName : TEXT("-")));
+	}
+
+	// --- 6c. 三只都建起来了，且每只不超过 20 个方块（绘制调用预算） ---
+	{
+		int32 Built = 0;
+		int32 Attached = 0;
+		int32 MaxBoxes = 0;
+		for (int32 i = 0; i < Enemies.Num() && i < 3; ++i)
+		{
+			ARVEnemy* E = Enemies[i];
+			if (!E || !E->ArtRig)
+			{
+				continue;
+			}
+			const int32 Boxes = E->ArtRig->GetBoxCount();
+			MaxBoxes = FMath::Max(MaxBoxes, Boxes);
+			if (E->bArtRigActive && Boxes > 0 && Boxes <= 20)
+			{
+				++Built;
+			}
+			if (E->ArtRig->GetAttachedBoxCount() > 0)
+			{
+				++Attached;
+			}
+		}
+		Check(Built == 3 && Attached == 3, TEXT("archetype-rigs-built"),
+			FString::Printf(TEXT("built=%d/3 attached=%d/3 maxBoxes=%d（上限 20）"), Built, Attached, MaxBoxes));
+	}
+
+	// --- 6d. 三份 spec 数据本身拉得开：高度、主体色两两不同 ---
+	{
+		TArray<FRVArtSpec> Specs;
+		bool bLoaded = true;
+		for (const FRVEnemyArchetype& A : RVEnemyArchetypes::All())
+		{
+			FRVArtSpec S;
+			if (!RVArtLibrary::LoadSpec(A.BodySpec, S))
+			{
+				bLoaded = false;
+				break;
+			}
+			Specs.Add(S);
+		}
+
+		bool bDistinct = bLoaded && Specs.Num() == 3;
+		int32 MaxBoxes = 0;
+		if (bDistinct)
+		{
+			for (int32 i = 0; i < Specs.Num(); ++i)
+			{
+				int32 Boxes = 0;
+				for (const FRVArtPart& Part : Specs[i].Parts)
+				{
+					Boxes += Part.Boxes.Num();
+				}
+				MaxBoxes = FMath::Max(MaxBoxes, Boxes);
+
+				for (int32 j = i + 1; j < Specs.Num(); ++j)
+				{
+					if (FMath::Abs(Specs[i].Height - Specs[j].Height) < 8.0f)
+					{
+						bDistinct = false;
+					}
+					const FLinearColor* Ci = Specs[i].Palette.Find(TEXT("body"));
+					const FLinearColor* Cj = Specs[j].Palette.Find(TEXT("body"));
+					if (!Ci || !Cj)
+					{
+						bDistinct = false;
+						continue;
+					}
+					const float Dist = FMath::Abs(Ci->R - Cj->R) + FMath::Abs(Ci->G - Cj->G) + FMath::Abs(Ci->B - Cj->B);
+					if (Dist < 0.30f)
+					{
+						bDistinct = false;
+					}
+				}
+			}
+		}
+		Check(bDistinct && MaxBoxes <= 20, TEXT("specs-distinct"),
+			FString::Printf(TEXT("heights=%.0f/%.0f/%.0f maxBoxes=%d"),
+				Specs.Num() > 0 ? Specs[0].Height : 0.0f,
+				Specs.Num() > 1 ? Specs[1].Height : 0.0f,
+				Specs.Num() > 2 ? Specs[2].Height : 0.0f,
+				MaxBoxes));
+	}
+
+	// --- 6e. 投掷兵：站定 → 前摇 → 出手生成投射物 → 飞行命中玩家 ---
+	{
+		const FVector E1Home = E1->GetActorLocation();
+		// 把投掷兵摆到 E0 的位置、玩家摆在它右边 300uu：这段地板近战断言已经走过
+		if (E1->GetMove())
+		{
+			E1->GetMove()->ResetState(E0Loc);
+			E1->GetMove()->SetFacing(1);
+		}
+		if (E1->GetWeapon())
+		{
+			E1->GetWeapon()->ResetWeapon();
+		}
+		PM->ResetState(E0Loc + FVector(300.0f, 0.0f, 0.0f));
+		Player->ResetHealth();
+
+		const float HpThrow = Player->GetHealth();
+		const int32 SpawnedBefore = GetProjectileSpawnedCount();
+		bool bHitPlayer = false;
+		for (int32 i = 0; i < 600 && !bHitPlayer; ++i)
+		{
+			StepE1();
+			if (Player->GetHealth() < HpThrow)
+			{
+				bHitPlayer = true;
+			}
+		}
+		const int32 Spawned = GetProjectileSpawnedCount() - SpawnedBefore;
+		const int32 Live = GetLiveProjectileCount();
+		Check(Spawned == 1 && bHitPlayer && Live == 0, TEXT("thrower-projectile-hits"),
+			FString::Printf(TEXT("spawned=%d hit=%d live=%d hp %.0f->%.0f"),
+				Spawned, bHitPlayer ? 1 : 0, Live, HpThrow, Player->GetHealth()));
+		Check(E1->GetWeapon() && E1->GetWeapon()->GetAttackDef(0).bNoMeleeHitbox,
+			TEXT("thrower-no-melee-hitbox"), TEXT("近战判定框关闭，伤害只走投射物"));
+
+		// 复位，别把后面几条断言的地形搅乱
+		Player->ResetHealth();
+		PM->ResetState(E0Loc + FVector(2400.0f, 0.0f, 0.0f));
+		if (E1->GetMove())
+		{
+			E1->GetMove()->ResetState(E1Home);
+		}
+		if (E1->GetWeapon())
+		{
+			E1->GetWeapon()->ResetWeapon();
+		}
 	}
 
 	// --- 7. 无敌帧：连续两下只吃一下 ---
@@ -1766,4 +2006,198 @@ void ARVGameMode::RunArmsShots()
 	At(5.50f, [W]() { W->QueueAttack(); });
 	At(6.35f, [Shot]() { Shot(TEXT("Art_B2_8_left_windup")); });
 	At(7.35f, [Shot]() { Shot(TEXT("Art_B2_9_left_active")); });
+}
+
+// ---------------------------------------------------------------- B4 敌人图鉴机位
+
+void ARVGameMode::RunMenagerieShots()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	bCameraFollow = false;
+	bHitStopEnabled = false;
+
+	// 沙盒的平地段是 x -2200..400、顶面 z=0；三只并排站在中间，机位固定。
+	// 焦点往 +X 偏 60uu：前摇时棍棒往身后甩、出手时石块朝 +X 飞，两边都要留出画面。
+	const float BaseX = -900.0f;
+	const float Spacing = 260.0f;
+	CamFocus = FVector(BaseX + Spacing + 60.0f, 0.0f, 120.0f);
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(CamFocus);
+	}
+
+	// 玩家挪到画面外（台阶之后），免得抢镜
+	if (ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0)))
+	{
+		Player->bSimulatedInput = true;
+		if (Player->Move)
+		{
+			Player->Move->SetSimulatedExternal(true);
+			Player->Move->ResetState(FVector(3200.0f, 0.0f, 100.0f));
+		}
+	}
+
+	// 顺序：冲锋 → 盾 → 投掷。投掷兵放最靠 +X 的位置，石块才飞进空地，
+	// 而不是糊在盾兵脸上（同阵营不会挡，但画面上会叠在一起）。
+	const ERVEnemyArchetype Order[3] = {
+		ERVEnemyArchetype::Charger, ERVEnemyArchetype::Shield, ERVEnemyArchetype::Thrower
+	};
+
+	for (int32 i = 0; i < 3; ++i)
+	{
+		const FVector Location(BaseX + Spacing * static_cast<float>(i), 0.0f, 80.0f);
+		const FTransform SpawnTM(FRotator::ZeroRotator, Location);
+		ARVEnemy* Enemy = World->SpawnActorDeferred<ARVEnemy>(
+			ARVEnemy::StaticClass(), SpawnTM, nullptr, nullptr,
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (!Enemy)
+		{
+			continue;
+		}
+		Enemy->SetArchetype(Order[i]);
+		Enemy->SetHomeLocation(Location);
+		Enemy->FinishSpawning(SpawnTM);
+
+		// 冻结 AI：只让武器按真实时间走，姿态才稳定
+		Enemy->SetSimulated(true);
+		Enemy->SetFrozen(true);
+		if (Enemy->GetMove())
+		{
+			Enemy->GetMove()->SetSimulatedExternal(true);
+			Enemy->GetMove()->SetFacing(1);
+		}
+		if (Enemy->GetWeapon())
+		{
+			// 前摇拉长到 1s 好拍；判定窗口保持接近真实的 0.15s ——
+			// 拉长的话出手那一帧手臂还举在身后，看着像没打出去。
+			FRVAttackDef Slow = Enemy->GetArchetypeData().Attack;
+			Slow.Windup = 1.0f;
+			Slow.Active = 0.15f;
+			Slow.Recovery = 1.0f;
+			Slow.AdvanceSpeed = 0.0f;
+			Slow.bNoMeleeHitbox = true;   // 图鉴只看姿态，不打东西
+			TArray<FRVAttackDef> Defs;
+			Defs.Add(Slow);
+			Enemy->GetWeapon()->SetAttackDefs(Defs);
+			Enemy->GetWeapon()->SetSimulatedExternal(false);
+		}
+
+		MenagerieEnemies.Add(Enemy);
+
+		UE_LOG(LogRV, Display, TEXT("[RV] menagerie %d: %s spec=%s boxes=%d attached=%d"),
+			i, Enemy->GetArchetypeData().DisplayName, Enemy->GetArchetypeData().BodySpec,
+			Enemy->ArtRig ? Enemy->ArtRig->GetBoxCount() : -1,
+			Enemy->ArtRig ? Enemy->ArtRig->GetAttachedBoxCount() : -1);
+	}
+
+	auto At = [this](float Delay, TFunction<void()> Fn)
+	{
+		FTimerHandle Handle;
+		GetWorldTimerManager().SetTimer(
+			Handle, FTimerDelegate::CreateWeakLambda(this, [Fn]() { Fn(); }), Delay, false);
+	};
+	auto Shot = [this](const TCHAR* Name)
+	{
+		// 姿态用方向向量说话：读 GetRelativeRotation().Pitch 会被 UE 的归一化骗
+		for (const ARVEnemy* E : MenagerieEnemies)
+		{
+			if (!E || !E->ArtRig)
+			{
+				continue;
+			}
+			FVector ArmDir = FVector::ZeroVector;
+			if (const USceneComponent* Arm = E->ArtRig->GetPart(TEXT("armR")))
+			{
+				ArmDir = Arm->GetComponentTransform().TransformVectorNoScale(FVector(0.0f, 0.0f, -1.0f));
+			}
+			UE_LOG(LogRV, Display,
+				TEXT("[RV] menagerie shot %s: %s phase=%d t=%.3f armDir=(%.2f,%.2f)"),
+				Name, E->GetArchetypeData().DisplayName,
+				E->GetWeapon() ? static_cast<int32>(E->GetWeapon()->GetPhase()) : -1,
+				E->GetWeapon() ? E->GetWeapon()->GetPhaseTime() : 0.0f,
+				ArmDir.X, ArmDir.Z);
+		}
+		UE_LOG(LogRV, Display, TEXT("[RV] menagerie shot %s at frame %d"), Name, FrameCount);
+		RequestShot(Name);
+	};
+
+	At(0.30f, [Shot]() { Shot(TEXT("Art_B4_1_lineup")); });      // 待机并排（游戏内真实比例 4uu/px）
+	At(0.45f, [this]()
+	{
+		// 换 2uu/px 的评审机位：4uu/px 下三只已经一眼能分清，细节（挂件/前摇姿态）要放大看
+		if (PixelRig)
+		{
+			PixelRig->UUPerPixel = 2.0f;
+			PixelRig->SetupRig();
+			PixelRig->SetFocusPoint(CamFocus);
+			PixelRig->SnapToFocus();
+		}
+		for (ARVEnemy* E : MenagerieEnemies)
+		{
+			if (E && E->GetWeapon())
+			{
+				E->GetWeapon()->QueueAttack();
+			}
+		}
+	});
+
+	// 前摇/出手两张按 phase 抓，不靠固定延时：新建 RT 那一帧会卡 0.1s 左右，
+	// 固定延时拍出来的永远是「刚进判定窗口」的姿态，手臂还举在身后。
+	GetWorldTimerManager().SetTimer(MenageriePhaseTimer,
+		FTimerDelegate::CreateWeakLambda(this, [this, Shot]()
+		{
+			bool bAllWindup = MenagerieEnemies.Num() > 0;
+			bool bAllActive = MenagerieEnemies.Num() > 0;
+			for (const ARVEnemy* E : MenagerieEnemies)
+			{
+				const URVWeaponComponent* W = E ? E->GetWeapon() : nullptr;
+				if (!W)
+				{
+					bAllWindup = false;
+					bAllActive = false;
+					continue;
+				}
+				if (W->GetPhase() != ERVWeaponPhase::Windup || W->GetPhaseTime() < 0.85f)
+				{
+					bAllWindup = false;
+				}
+				if (W->GetPhase() != ERVWeaponPhase::Active || W->GetPhaseTime() < 0.11f)
+				{
+					bAllActive = false;
+				}
+			}
+
+			if (!bMenagerieWindupShot && bAllWindup)
+			{
+				bMenagerieWindupShot = true;
+				Shot(TEXT("Art_B4_2_windup"));      // 前摇末：抬手 + 身体发亮
+			}
+			if (!bMenagerieActiveShot && bAllActive)
+			{
+				bMenagerieActiveShot = true;
+				Shot(TEXT("Art_B4_3_active"));      // 判定窗口末：手臂劈到身前，石块刚出手
+				GetWorldTimerManager().ClearTimer(MenageriePhaseTimer);
+			}
+		}), 0.016f, true);
+
+	// 兜底：万一 phase 一直没对上（比如武器被重置），到点也把图拍了
+	At(2.60f, [this, Shot]()
+	{
+		GetWorldTimerManager().ClearTimer(MenageriePhaseTimer);
+		if (!bMenagerieWindupShot)
+		{
+			bMenagerieWindupShot = true;
+			Shot(TEXT("Art_B4_2_windup"));
+		}
+		if (!bMenagerieActiveShot)
+		{
+			bMenagerieActiveShot = true;
+			Shot(TEXT("Art_B4_3_active"));
+		}
+	});
 }

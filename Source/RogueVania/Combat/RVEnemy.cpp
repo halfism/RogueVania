@@ -5,6 +5,7 @@
 #include "Art/RVArtRigComponent.h"
 #include "Art/RVBlobShadow.h"
 #include "Combat/RVWeaponComponent.h"
+#include "Core/RVGameMode.h"
 #include "Core/RVMovementComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/PlayerController.h"
@@ -79,10 +80,20 @@ void ARVEnemy::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// 兵种参数表：长相、感知、移动、一段攻击全从这里来，ARVEnemy 本身不写死数值
+	const FRVEnemyArchetype& Arch = RVEnemyArchetypes::Get(Archetype);
+	MaxHealth = Arch.MaxHealth;
 	Health = MaxHealth;
+	DetectRange = Arch.DetectRange;
+	LoseRange = Arch.LoseRange;
+	AttackRange = Arch.AttackRange;
+	PatrolHalfWidth = Arch.PatrolHalfWidth;
+	bRanged = Arch.bRanged;
+
 	if (Move)
 	{
 		Move->SetUpdatedComponent(Capsule);
+		Move->SpeedScale = Arch.SpeedScale;
 	}
 	if (HomeLocation.IsNearlyZero())
 	{
@@ -93,18 +104,7 @@ void ARVEnemy::BeginPlay()
 	{
 		// 抬手久、判定窗口长、收招慢：给玩家足够时间看懂并躲开。
 		TArray<FRVAttackDef> Defs;
-		FRVAttackDef A;
-		A.Damage = 8.0f;
-		A.Windup = 0.36f;
-		A.Active = 0.12f;
-		A.Recovery = 0.48f;
-		A.ComboCancelStart = 999.0f;   // 敌人不连段
-		A.HitboxOffset = FVector(58.0f, 0.0f, 0.0f);
-		A.HitboxSize = FVector(96.0f, 60.0f, 100.0f);
-		A.Knockback = 240.0f;
-		A.AdvanceSpeed = 0.0f;
-		A.HitStop = 0.07f;
-		Defs.Add(A);
+		Defs.Add(Arch.Attack);
 		Weapon->SetAttackDefs(Defs);
 		Weapon->ComboResetTime = 999.0f;
 	}
@@ -129,11 +129,16 @@ void ARVEnemy::BeginPlay()
 
 	// 美术：部件化方块骨架接管外观。-rvnoart 是回退开关。
 	const bool bNoArt = FParse::Param(FCommandLine::Get(), TEXT("rvnoart"));
-	if (ArtRig && !bNoArt && ArtRig->Build(TEXT("enemy"), VisualRoot, -80.0f))
+	if (ArtRig && !bNoArt && ArtRig->Build(Arch.BodySpec, VisualRoot, -80.0f))
 	{
 		bArtRigActive = true;
 		Body->SetVisibility(false);
 		Eye->SetVisibility(false);
+
+		if (Arch.AttachSpec)
+		{
+			ArtRig->AttachSpec(Arch.AttachPart, Arch.AttachSpec, Arch.AttachOffset);
+		}
 	}
 }
 
@@ -142,6 +147,7 @@ void ARVEnemy::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 
 	UpdateVisuals(DeltaSeconds);
+	UpdateAttackEvents();
 
 	if (bSimulated || State == ERVEnemyState::Dead)
 	{
@@ -160,7 +166,7 @@ void ARVEnemy::Tick(float DeltaSeconds)
 
 void ARVEnemy::StepFixed(float Dt)
 {
-	if (State == ERVEnemyState::Dead || !Move || !Weapon)
+	if (State == ERVEnemyState::Dead || !Move || !Weapon || bFrozen)
 	{
 		return;
 	}
@@ -215,11 +221,15 @@ void ARVEnemy::StepFixed(float Dt)
 	}
 	else if (State == ERVEnemyState::Chase && PlayerPawn)
 	{
-		if (PlayerDistX < AttackRange && PlayerDistZ < 140.0f)
+		// 远程兵的出手距离远、垂直容差大；近战兵贴到脸上才挥
+		const float VerticalBand = bRanged ? 260.0f : 140.0f;
+		if (PlayerDistX < AttackRange && PlayerDistZ < VerticalBand)
 		{
 			Input.MoveX = 0.0f;
 			if (!bAttacking)
 			{
+				// 站定出手前先把脸转向玩家，否则石块会朝身后飞
+				Move->SetFacing((PlayerPawn->GetActorLocation().X > MyLoc.X) ? 1 : -1);
 				Weapon->QueueAttack();
 			}
 		}
@@ -275,6 +285,56 @@ void ARVEnemy::StepFixed(float Dt)
 	Move->SetInput(Input);
 	Move->StepFixed(Dt);
 	Weapon->StepFixed(Dt);
+	UpdateAttackEvents();
+}
+
+void ARVEnemy::UpdateAttackEvents()
+{
+	if (!Weapon)
+	{
+		return;
+	}
+
+	const ERVWeaponPhase Phase = Weapon->GetPhase();
+	if (Phase == LastWeaponPhase)
+	{
+		return;
+	}
+	LastWeaponPhase = Phase;
+
+	if (Phase == ERVWeaponPhase::Active && bRanged && State != ERVEnemyState::Dead)
+	{
+		SpawnProjectile();
+	}
+}
+
+void ARVEnemy::SpawnProjectile()
+{
+	UWorld* World = GetWorld();
+	ARVGameMode* GM = World ? World->GetAuthGameMode<ARVGameMode>() : nullptr;
+	if (!GM)
+	{
+		return;
+	}
+
+	const FRVEnemyArchetype& Arch = RVEnemyArchetypes::Get(Archetype);
+	const int32 Facing = Move ? Move->GetFacing() : 1;
+	const FVector Start = GetActorLocation() + FVector(static_cast<float>(Facing) * 40.0f, 0.0f, 30.0f);
+
+	// 瞄玩家：只取 XZ 平面（横版没有 Y 方向）
+	FVector Dir(static_cast<float>(Facing), 0.0f, 0.0f);
+	if (const APawn* PlayerPawn = UGameplayStatics::GetPlayerPawn(this, 0))
+	{
+		FVector To = PlayerPawn->GetActorLocation() - Start;
+		To.Y = 0.0f;
+		if (!To.IsNearlyZero())
+		{
+			Dir = To.GetSafeNormal();
+		}
+	}
+
+	GM->SpawnProjectile(Start, Dir * Arch.ProjectileSpeed, Arch.ProjectileDamage, GetTeam(),
+		Arch.ProjectileSpec ? Arch.ProjectileSpec : TEXT("proj_rock"));
 }
 
 bool ARVEnemy::IsTelegraphing() const
