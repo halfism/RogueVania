@@ -9,6 +9,7 @@
 class ARVPixelRig;
 class ARVDummy;
 class ARVLevelBuilder;
+class ARVEnemy;
 
 UCLASS()
 class ROGUEVANIA_API ARVGameMode : public AGameModeBase
@@ -52,6 +53,7 @@ public:
 
 	ARVLevelBuilder* GetLevelBuilder() const { return LevelBuilder; }
 	const FRVLevelLayout& GetLayout() const { return Layout; }
+	int32 GetEnemyCount() const { return Enemies.Num(); }
 
 protected:
 	void SpawnRig();
@@ -70,8 +72,12 @@ protected:
 	void RunM1Probe();
 	void RunM2Probe();
 	void RunM3Probe();
+	void RunM4Probe();
 	void TakeShot();
 	void DoQuit();
+
+	/** 往直通房间里撒敌人（按布局种子确定性地撒）。 */
+	void SpawnEnemies(int32 Seed);
 
 	FVector SpawnPoint = FVector(-500.0f, 0.0f, 100.0f);
 	FVector CamFocus = FVector::ZeroVector;
@@ -91,6 +97,9 @@ protected:
 	TObjectPtr<ARVLevelBuilder> LevelBuilder;
 
 	FRVLevelLayout Layout;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ARVEnemy>> Enemies;
 
 	/** 截图文件名，按里程碑区分。 */
 	FString ShotName = TEXT("Shot");

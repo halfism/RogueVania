@@ -2,6 +2,7 @@
 
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
+#include "Combat/RVEnemy.h"
 #include "Combat/RVDummy.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVHUD.h"
@@ -114,6 +115,7 @@ void ARVGameMode::BeginPlay()
 	}
 
 	const bool bM3Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm3probe"));
+	const bool bM4Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm4probe"));
 
 	// M1/M2 用手搭的沙盒；正常游玩和 M3 走程序化关卡。
 	if (!bM1Probe && !bM2Probe)
@@ -138,12 +140,23 @@ void ARVGameMode::BeginPlay()
 
 		if (bM3Probe)
 		{
+			ShotName = TEXT("M3_Level");
 			FTimerHandle HProbe;
 			FTimerHandle HShot;
 			FTimerHandle HQuit;
 			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM3Probe, 0.35f, false);
 			GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 1.2f, false);
 			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 2.4f, false);
+		}
+		else if (bM4Probe)
+		{
+			ShotName = TEXT("M4_Enemy");
+			FTimerHandle HProbe;
+			FTimerHandle HShot;
+			FTimerHandle HQuit;
+			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM4Probe, 0.45f, false);
+			GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 1.4f, false);
+			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 2.6f, false);
 		}
 		return;
 	}
@@ -256,6 +269,8 @@ bool ARVGameMode::PlacePlayer()
 		return false;
 	}
 	Player->Move->ResetState(SpawnPoint);
+	Player->SetRespawnPoint(SpawnPoint);
+	Player->ResetHealth();
 	return true;
 }
 
@@ -378,6 +393,78 @@ void ARVGameMode::BuildGeneratedLevel(int32 Seed)
 	}
 
 	SpawnPoint = Layout.PlayerStart;
+
+	SpawnEnemies(Seed);
+}
+
+void ARVGameMode::SpawnEnemies(int32 Seed)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const TArray<FRVRoomChunk>& Library = RVRoomLibrary::Chunks();
+	FRandomStream Rng(Seed * 7919 + 13);
+
+	// 起点房和终点房不放怪；其余直通房按 1~3 只撒。
+	for (int32 i = 1; i + 1 < Layout.Rooms.Num(); ++i)
+	{
+		const FRVRoomPlacement& Room = Layout.Rooms[i];
+		if (!Library.IsValidIndex(Room.ChunkIndex))
+		{
+			continue;
+		}
+		const FRVRoomChunk& Chunk = Library[Room.ChunkIndex];
+		if (Chunk.Tag != TEXT("straight") || Chunk.Width < 6)
+		{
+			continue;
+		}
+
+		const int32 Count = Rng.RandRange(1, 3);
+		for (int32 k = 0; k < Count; ++k)
+		{
+			const int32 CellX = Rng.RandRange(2, Chunk.Width - 3);
+
+			// 找这一列最下面的实心格，敌人站在它上面
+			int32 FloorY = -1;
+			for (int32 Y = 0; Y < Chunk.Height; ++Y)
+			{
+				if (Chunk.IsSolid(CellX, Y))
+				{
+					FloorY = Y;
+					break;
+				}
+			}
+			if (FloorY < 0)
+			{
+				continue;
+			}
+			// 头顶两格要空，否则塞进去会卡住
+			if (Chunk.IsSolid(CellX, FloorY + 1) || Chunk.IsSolid(CellX, FloorY + 2))
+			{
+				continue;
+			}
+
+			const FVector Location(
+				(Room.Origin.X + CellX + 0.5f) * RV_CELL_SIZE,
+				0.0f,
+				(Room.Origin.Y + FloorY + 1) * RV_CELL_SIZE + 80.0f);
+
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			ARVEnemy* Enemy = World->SpawnActor<ARVEnemy>(
+				ARVEnemy::StaticClass(), Location, FRotator::ZeroRotator, Params);
+			if (Enemy)
+			{
+				Enemy->SetHomeLocation(Location);
+				Enemies.Add(Enemy);
+			}
+		}
+	}
+
+	UE_LOG(LogRV, Display, TEXT("[RV] spawned %d enemies"), Enemies.Num());
 }
 
 void ARVGameMode::TriggerHitStop(float Duration, float Scale){
@@ -1116,6 +1203,220 @@ void ARVGameMode::RunM3Probe()
 	else
 	{
 		UE_LOG(LogRV, Error, TEXT("RVPROBE_M3_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
+	}
+}
+
+// ---------------------------------------------------------------- M4 探针
+
+void ARVGameMode::RunM4Probe()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move || !Player->Weapon || Enemies.Num() < 2)
+	{
+		ProbeFail = 1;
+		ProbeSummary = TEXT("M4 probe FAIL missing actor");
+		UE_LOG(LogRV, Error, TEXT("[RVPROBE_M4] FAIL missing actor (enemies=%d)"), Enemies.Num());
+		return;
+	}
+
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVPROBE_M4] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVPROBE_M4] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	URVMovementComponent* PM = Player->Move;
+	ARVEnemy* E0 = Enemies[0];
+	ARVEnemy* E1 = Enemies[1];
+
+	Player->bSimulatedInput = true;
+	PM->SetSimulatedExternal(true);
+	Player->Weapon->SetSimulatedExternal(true);
+	for (ARVEnemy* Enemy : Enemies)
+	{
+		Enemy->SetSimulated(true);
+	}
+	bHitStopEnabled = false;
+
+	const float Dt = 1.0f / 120.0f;
+
+	auto Step1 = [&]()
+	{
+		Player->StepTimers(Dt);
+		PM->StepFixed(Dt);
+		E0->StepFixed(Dt);
+		E1->StepFixed(Dt);
+	};
+	auto StepN = [&](int32 Count)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			Step1();
+		}
+	};
+
+	// --- 1. 数量与存活 ---
+	int32 AliveCount = 0;
+	for (const ARVEnemy* Enemy : Enemies)
+	{
+		if (Enemy && Enemy->IsAlive())
+		{
+			++AliveCount;
+		}
+	}
+	Check(Enemies.Num() >= 3 && AliveCount == Enemies.Num(), TEXT("enemies-spawned"),
+		FString::Printf(TEXT("%d enemies, %d alive"), Enemies.Num(), AliveCount));
+
+	// --- 2. 落地站稳 ---
+	StepN(40);
+	Check(E0->GetMove() && E0->GetMove()->IsOnGround() && E1->GetMove() && E1->GetMove()->IsOnGround(),
+		TEXT("enemies-on-ground"),
+		FString::Printf(TEXT("E0=%d E1=%d"), E0->GetMove() ? (E0->GetMove()->IsOnGround() ? 1 : 0) : -1,
+			E1->GetMove() ? (E1->GetMove()->IsOnGround() ? 1 : 0) : -1));
+
+	const FVector E0Loc = E0->GetActorLocation();
+
+	// --- 3. 玩家在很远的地方时不该察觉 ---
+	PM->ResetState(E0Loc + FVector(2400.0f, 0.0f, 0.0f));
+	StepN(80);
+	const bool bStayedPatrol = (E0->GetState() == ERVEnemyState::Patrol);
+	Check(bStayedPatrol, TEXT("no-detect-when-far"),
+		FString::Printf(TEXT("state=%d dist=2400"), static_cast<int32>(E0->GetState())));
+
+	// --- 4. 进入察觉范围就转追击 ---
+	PM->ResetState(E0Loc + FVector(420.0f, 0.0f, 0.0f));
+	StepN(40);
+	const bool bChasing = (E0->GetState() == ERVEnemyState::Chase);
+	Check(bChasing, TEXT("detect-and-chase"),
+		FString::Printf(TEXT("state=%d dist=420"), static_cast<int32>(E0->GetState())));
+
+	// --- 5. 抬手可见，且只在判定窗口内掉血 ---
+	PM->ResetState(E0Loc + FVector(90.0f, 0.0f, 0.0f));
+	Player->ResetHealth();
+	StepN(3);
+	const float HpBefore = Player->GetHealth();
+	bool bSawWindup = false;
+	bool bDamagedDuringWindup = false;
+	bool bDamaged = false;
+	for (int32 i = 0; i < 300; ++i)
+	{
+		Step1();
+		const bool bHurt = (Player->GetHealth() < HpBefore);
+		if (E0->IsTelegraphing())
+		{
+			bSawWindup = true;
+			if (bHurt)
+			{
+				bDamagedDuringWindup = true;
+			}
+		}
+		if (bHurt)
+		{
+			bDamaged = true;
+			break;
+		}
+	}
+	Check(bSawWindup && bDamaged && !bDamagedDuringWindup, TEXT("telegraph-then-hit"),
+		FString::Printf(TEXT("windup=%d hit=%d earlyDamage=%d hp %.0f->%.0f"),
+			bSawWindup ? 1 : 0, bDamaged ? 1 : 0, bDamagedDuringWindup ? 1 : 0,
+			HpBefore, Player->GetHealth()));
+
+	// --- 6. 友伤过滤：把队友摆进同一个判定框，不该掉血 ---
+	PM->ResetState(E0Loc + FVector(2400.0f, 0.0f, 0.0f));   // 玩家挪开，避免干扰
+	StepN(30);
+	const FVector E1Backup = E1->GetActorLocation();
+	if (E1->GetMove())
+	{
+		E1->GetMove()->ResetState(E0Loc + FVector(90.0f, 0.0f, 0.0f));
+	}
+	const float E1HpBefore = E1->GetHealth();
+	if (E0->GetWeapon())
+	{
+		E0->GetWeapon()->ResetWeapon();
+		E0->GetWeapon()->QueueAttack();
+	}
+	StepN(80);
+	const float E1HpAfter = E1->GetHealth();
+	Check(FMath::IsNearlyEqual(E1HpBefore, E1HpAfter, 0.01f), TEXT("no-friendly-fire"),
+		FString::Printf(TEXT("teammate hp %.0f->%.0f（同一判定框里玩家会被打，队友不会）"),
+			E1HpBefore, E1HpAfter));
+	if (E1->GetMove())
+	{
+		E1->GetMove()->ResetState(E1Backup);
+	}
+
+	// --- 7. 无敌帧：连续两下只吃一下 ---
+	PM->ResetState(E0Loc + FVector(2400.0f, 0.0f, 0.0f));
+	StepN(150);   // 等无敌过期
+	Player->ResetHealth();
+	const float HpIframe = Player->GetHealth();
+	FRVHitInfo Hit;
+	Hit.Damage = 5.0f;
+	Hit.Dir = 1;
+	Hit.Knockback = 0.0f;
+	Player->ReceiveHit(Hit);
+	const float HpAfterFirst = Player->GetHealth();
+	Player->ReceiveHit(Hit);
+	const float HpAfterSecond = Player->GetHealth();
+	Check(FMath::IsNearlyEqual(HpAfterFirst, HpIframe - 5.0f, 0.01f)
+			&& FMath::IsNearlyEqual(HpAfterSecond, HpAfterFirst, 0.01f),
+		TEXT("hurt-iframes"),
+		FString::Printf(TEXT("%.0f -> %.0f -> %.0f"), HpIframe, HpAfterFirst, HpAfterSecond));
+
+	// --- 8. 敌人会死 ---
+	FRVHitInfo Kill;
+	Kill.Damage = 999.0f;
+	Kill.Dir = 1;
+	E1->ReceiveHit(Kill);
+	Check(!E1->IsAlive() && E1->GetState() == ERVEnemyState::Dead, TEXT("enemy-dies"),
+		FString::Printf(TEXT("alive=%d state=%d hp=%.0f"),
+			E1->IsAlive() ? 1 : 0, static_cast<int32>(E1->GetState()), E1->GetHealth()));
+
+	// 交还控制权，并把人和敌人摆在同一个画面里，截图才看得出"敌人在抬手"
+	Player->bSimulatedInput = false;
+	PM->SetSimulatedExternal(false);
+	Player->Weapon->SetSimulatedExternal(false);
+	for (ARVEnemy* Enemy : Enemies)
+	{
+		Enemy->SetSimulated(false);
+	}
+	Player->ResetHealth();
+
+	if (E0 && E0->IsAlive())
+	{
+		const FVector EnemyLoc = E0->GetActorLocation();
+		PM->ResetState(EnemyLoc + FVector(240.0f, 0.0f, 0.0f));
+		CamFocus = EnemyLoc + FVector(120.0f, 0.0f, 60.0f);
+	}
+	else
+	{
+		PM->ResetState(SpawnPoint);
+		CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
+	}
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(CamFocus);
+	}
+
+	ProbeSummary = FString::Printf(TEXT("M4 probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	if (ProbeFail == 0)
+	{
+		UE_LOG(LogRV, Display, TEXT("RVPROBE_M4_OK pass=%d"), ProbePass);
+	}
+	else
+	{
+		UE_LOG(LogRV, Error, TEXT("RVPROBE_M4_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
 	}
 }
 

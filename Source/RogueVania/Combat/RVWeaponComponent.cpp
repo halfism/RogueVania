@@ -1,6 +1,7 @@
 #include "Combat/RVWeaponComponent.h"
 
 #include "CollisionShape.h"
+#include "Combat/RVDamageable.h"
 #include "Combat/RVDummy.h"
 #include "Core/RVPlayerChar.h"
 #include "Core/RVMovementComponent.h"
@@ -224,6 +225,12 @@ void URVWeaponComponent::EnterPhase(ERVWeaponPhase NewPhase)
 	PhaseTime = 0.0f;
 }
 
+void URVWeaponComponent::SetAttackDefs(const TArray<FRVAttackDef>& InDefs)
+{
+	Attacks = InDefs;
+	ResetWeapon();
+}
+
 int32 URVWeaponComponent::GetOwnerFacing() const
 {
 	if (const ARVPlayerChar* Player = Cast<ARVPlayerChar>(GetOwner()))
@@ -232,6 +239,23 @@ int32 URVWeaponComponent::GetOwnerFacing() const
 		{
 			return Player->Move->GetFacing();
 		}
+	}
+	// 敌人也复用这个组件：任何带移动组件的 Pawn 都能给出朝向
+	if (const APawn* PawnOwner = Cast<APawn>(GetOwner()))
+	{
+		if (const URVMovementComponent* OwnerMove = PawnOwner->FindComponentByClass<URVMovementComponent>())
+		{
+			return OwnerMove->GetFacing();
+		}
+	}
+	return 1;
+}
+
+int32 URVWeaponComponent::GetOwnerTeam() const
+{
+	if (const IRVDamageable* Damageable = Cast<IRVDamageable>(GetOwner()))
+	{
+		return Damageable->GetTeam();
 	}
 	return 1;
 }
@@ -247,6 +271,7 @@ void URVWeaponComponent::DoHitQuery()
 
 	const FRVAttackDef& Def = Attacks[ComboIndex];
 	const int32 Facing = GetOwnerFacing();
+	const int32 OwnerTeam = GetOwnerTeam();
 	const FVector Center = Owner->GetActorLocation()
 		+ FVector(static_cast<float>(Facing) * Def.HitboxOffset.X, Def.HitboxOffset.Y, Def.HitboxOffset.Z);
 	const FCollisionShape Shape = FCollisionShape::MakeBox(Def.HitboxSize * 0.5f);
@@ -270,8 +295,13 @@ void URVWeaponComponent::DoHitQuery()
 			continue;
 		}
 
-		ARVDummy* Dummy = Cast<ARVDummy>(Other);
-		if (!Dummy)
+		IRVDamageable* Target = Cast<IRVDamageable>(Other);
+		if (!Target || !Target->IsAlive())
+		{
+			continue;
+		}
+		// 不打自己人
+		if (Target->GetTeam() == OwnerTeam)
 		{
 			continue;
 		}
@@ -287,6 +317,6 @@ void URVWeaponComponent::DoHitQuery()
 		Info.SourceLocation = Owner->GetActorLocation();
 		Info.HitStop = Def.HitStop;
 		Info.bCrit = (ComboIndex == Attacks.Num() - 1);
-		Dummy->ReceiveHit(Info);
+		Target->ReceiveHit(Info);
 	}
 }

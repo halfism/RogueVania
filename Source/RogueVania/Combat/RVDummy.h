@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/RVDamageable.h"
 #include "GameFramework/Actor.h"
 #include "Combat/RVCombatTypes.h"
 #include "RVDummy.generated.h"
@@ -16,7 +17,7 @@ class UMaterialInstanceDynamic;
  * 免得在没有第二种敌人的时候先造一层抽象。
  */
 UCLASS()
-class ROGUEVANIA_API ARVDummy : public AActor
+class ROGUEVANIA_API ARVDummy : public AActor, public IRVDamageable
 {
 	GENERATED_BODY()
 
@@ -26,7 +27,10 @@ public:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 
-	void ReceiveHit(const FRVHitInfo& Info);
+	// IRVDamageable
+	virtual void ReceiveHit(const FRVHitInfo& Info) override;
+	virtual int32 GetTeam() const override { return 2; }
+	virtual bool IsAlive() const override { return Health > 0.0f; }
 
 	float GetHealth() const { return Health; }
 	float GetMaxHealth() const { return MaxHealth; }

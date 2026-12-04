@@ -36,8 +36,11 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
 
     $cmds = @()
     foreach ($line in $out.Split("`n")) {
-        if ($line -match '([A-Za-z]:\\[^"]*?(?:cl|link)\.exe)\s+(@?"?[^"]*\.rsp"?)\s*$') {
-            $cmds += ('{0}|{1}' -f $matches[1], $matches[2].Trim('"'))
+        # 形如：...\cl.exe @"x.rsp"   或   ...\link.exe /LIB @"x.rsp"
+        if ($line -match '([A-Za-z]:\\[^"]*?(?:cl|link)\.exe)\s+(.*?)\s*@?"?([^"@]*\.rsp)"?\s*$') {
+            $switches = $matches[2].Trim()
+            if ($switches.EndsWith('@')) { $switches = $switches.TrimEnd('@').Trim() }
+            $cmds += ('{0}|{1}|{2}' -f $matches[1], $switches, $matches[3].Trim())
         }
     }
     $cmds = $cmds | Select-Object -Unique
@@ -49,12 +52,22 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
     }
 
     "round=$round retrying " + $cmds.Count + " action(s) by hand"
+    # UBT 声明失败后进程可能还占着输出文件（link 会报 LNK1104），先让出一下
+    Start-Sleep -Milliseconds 1500
     Push-Location $workDir
     try {
         foreach ($c in $cmds) {
-            $exe, $rsp = $c.Split('|', 2)
-            & $exe "@$rsp" 2>&1 | Out-Null
-            "  manual " + (Split-Path $exe -Leaf) + " " + (Split-Path $rsp -Leaf) + " -> exit $LASTEXITCODE"
+            $exe, $switches, $rsp = $c.Split('|', 3)
+            $argList = @()
+            if ($switches) { $argList += $switches.Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) }
+            $argList += "@$rsp"
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+                & $exe @argList 2>&1 | Out-Null
+                $code = $LASTEXITCODE
+                if ($code -eq 0) { break }
+                Start-Sleep -Milliseconds 800
+            }
+            "  manual " + (Split-Path $exe -Leaf) + " " + $switches + " " + (Split-Path $rsp -Leaf) + " -> exit $code"
         }
     }
     finally {

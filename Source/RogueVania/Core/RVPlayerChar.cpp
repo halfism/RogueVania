@@ -3,6 +3,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Combat/RVWeaponComponent.h"
+#include "Core/RVGameMode.h"
 #include "Core/RVMovementComponent.h"
 #include "Core/RVTune.h"
 #include "Engine/StaticMesh.h"
@@ -84,8 +85,9 @@ void ARVPlayerChar::BeginPlay()
 
 	if (BaseMat)
 	{
-		if (UMaterialInstanceDynamic* BodyMID = UMaterialInstanceDynamic::Create(BaseMat, this))
+		if (UMaterialInstanceDynamic* Created = UMaterialInstanceDynamic::Create(BaseMat, this))
 		{
+			BodyMID = Created;
 			BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
 			Body->SetMaterial(0, BodyMID);
 		}
@@ -93,6 +95,68 @@ void ARVPlayerChar::BeginPlay()
 		{
 			VisorMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.15f, 0.95f, 1.0f));
 			Visor->SetMaterial(0, VisorMID);
+		}
+	}
+
+	Health = MaxHealth;
+	if (RespawnPoint.IsNearlyZero())
+	{
+		RespawnPoint = GetActorLocation();
+	}
+}
+
+void ARVPlayerChar::ResetHealth()
+{
+	Health = MaxHealth;
+	InvulnTimer = 0.0f;
+	if (BodyMID)
+	{
+		BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
+	}
+}
+
+bool ARVPlayerChar::IsInvulnerable() const
+{
+	if (InvulnTimer > 0.0f)
+	{
+		return true;
+	}
+	return Move && Move->IsInvulnerable();
+}
+
+void ARVPlayerChar::ReceiveHit(const FRVHitInfo& Info)
+{
+	if (!IsAlive() || IsInvulnerable())
+	{
+		return;
+	}
+
+	Health = FMath::Max(0.0f, Health - Info.Damage);
+	InvulnTimer = HurtInvulnTime;
+	FlashTimer = 0.12f;
+	if (BodyMID)
+	{
+		BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor::White);
+	}
+	if (Move)
+	{
+		Move->ApplyKnockback(static_cast<float>(Info.Dir) * Info.Knockback * 1.6f);
+	}
+
+	if (ARVGameMode* GM = Cast<ARVGameMode>(GetWorld() ? GetWorld()->GetAuthGameMode() : nullptr))
+	{
+		GM->TriggerHitStop(0.07f, 0.08f);
+		GM->AddDamageNumber(GetActorLocation() + FVector(0.0f, 0.0f, 80.0f), Info.Damage, false);
+	}
+
+	if (Health <= 0.0f)
+	{
+		// M4 的占位死亡：满血送回出生点。真正的死亡/重开流程留到 M5。
+		UE_LOG(LogRV, Warning, TEXT("[RV] player died, respawning"));
+		ResetHealth();
+		if (Move)
+		{
+			Move->ResetState(RespawnPoint);
 		}
 	}
 }
@@ -105,6 +169,8 @@ float ARVPlayerChar::GetHalfHeight() const
 void ARVPlayerChar::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	StepTimers(DeltaSeconds);
 
 	if (bSimulatedInput)
 	{
@@ -120,6 +186,22 @@ void ARVPlayerChar::Tick(float DeltaSeconds)
 	PollInput(DeltaSeconds);
 	TickTunePanel(DeltaSeconds, PC);
 	ApplyFacing();
+}
+
+void ARVPlayerChar::StepTimers(float DeltaSeconds)
+{
+	if (InvulnTimer > 0.0f)
+	{
+		InvulnTimer = FMath::Max(0.0f, InvulnTimer - DeltaSeconds);
+	}
+	if (FlashTimer > 0.0f)
+	{
+		FlashTimer = FMath::Max(0.0f, FlashTimer - DeltaSeconds);
+		if (FlashTimer <= 0.0f && BodyMID)
+		{
+			BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
+		}
+	}
 }
 
 void ARVPlayerChar::PollInput(float DeltaSeconds)

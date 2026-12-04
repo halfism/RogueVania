@@ -40,6 +40,9 @@ public:
 	int32 GetHitsThisSwing() const { return HitsThisSwing; }
 	const FRVAttackDef& GetAttackDef(int32 Index) const;
 
+	/** 换一套攻击数据（敌人复用这个组件时用）。 */
+	void SetAttackDefs(const TArray<FRVAttackDef>& InDefs);
+
 	/** 攻击输入缓冲窗口。要能撑过一整段前摇+判定，否则"挥到一半再按"会失效。 */
 	UPROPERTY(EditAnywhere, Category = "RV")
 	float AttackBufferTime = 0.22f;
@@ -57,6 +60,7 @@ private:
 	void EnterPhase(ERVWeaponPhase NewPhase);
 	void DoHitQuery();
 	int32 GetOwnerFacing() const;
+	int32 GetOwnerTeam() const;
 
 	TArray<FRVAttackDef> Attacks;
 	TSet<TWeakObjectPtr<AActor>> HitActors;

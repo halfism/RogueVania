@@ -115,6 +115,16 @@ void ARVHUD::DrawHUD()
 				Wp->GetHitsThisSwing(), GameMode ? GameMode->HitStopRemaining : 0.0f);
 			DrawText(WLine, DimColor, 20.0f, 50.0f, nullptr, 1.05f, false);
 		}
+
+		// 血条
+		const float MaxHp = FMath::Max(1.0f, Player->GetMaxHealth());
+		const float HpFrac = FMath::Clamp(Player->GetHealth() / MaxHp, 0.0f, 1.0f);
+		DrawRect(FLinearColor(0.10f, 0.10f, 0.13f, 0.85f), 20.0f, 72.0f, 220.0f, 14.0f);
+		DrawRect(FLinearColor(0.88f, 0.24f, 0.20f, 1.0f), 20.0f, 72.0f, 220.0f * HpFrac, 14.0f);
+		const FString HpLine = FString::Printf(TEXT("HP %.0f / %.0f   enemies %d   invuln %d"),
+			Player->GetHealth(), MaxHp, GameMode ? GameMode->GetEnemyCount() : 0,
+			Player->IsInvulnerable() ? 1 : 0);
+		DrawText(HpLine, DimColor, 250.0f, 70.0f, nullptr, 1.05f, false);
 	}
 
 	// ---- 伤害飘字 ----
@@ -156,7 +166,7 @@ void ARVHUD::DrawHUD()
 		const FLinearColor Color = (GameMode->ProbeFail == 0)
 			? FLinearColor(0.25f, 1.0f, 0.35f)
 			: FLinearColor(1.0f, 0.25f, 0.2f);
-		DrawText(GameMode->ProbeSummary, Color, 20.0f, 70.0f, nullptr, 1.15f, false);
+		DrawText(GameMode->ProbeSummary, Color, 20.0f, 96.0f, nullptr, 1.15f, false);
 	}
 
 	// ---- F1 调参面板 ----
@@ -169,7 +179,7 @@ void ARVHUD::DrawHUD()
 
 	const TArray<FRVTunableEntry>& Table = RVTune::Entries();
 	const float LineH = 17.0f;
-	float Y = 116.0f;
+	float Y = 146.0f;
 
 	DrawText(TEXT("--- rv.* live tuning  (Up/Down select, Left/Right adjust) ---"),
 		HeadColor, 20.0f, Y - 20.0f, nullptr, 1.0f, false);

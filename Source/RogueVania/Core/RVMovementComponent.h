@@ -39,6 +39,9 @@ public:
 	bool IsSimulatedExternal() const { return bSimulatedExternal; }
 
 	FVector GetRVVelocity() const { return Velocity; }
+
+	/** 受击/击退用：直接给一个水平速度，之后由正常的加减速接管。 */
+	void ApplyKnockback(float VelX) { Velocity.X = VelX; }
 	bool IsOnGround() const { return bOnGround; }
 	bool IsRolling() const { return bRolling; }
 	bool IsInvulnerable() const;
