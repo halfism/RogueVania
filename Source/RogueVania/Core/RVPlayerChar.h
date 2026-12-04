@@ -11,6 +11,7 @@ class USceneComponent;
 class URVMovementComponent;
 class URVWeaponComponent;
 class URVArtRigComponent;
+class URVBlobShadowComponent;
 
 UCLASS()
 class ROGUEVANIA_API ARVPlayerChar : public APawn, public IRVDamageable
@@ -57,6 +58,10 @@ public:
 	/** 部件化方块骨架：Content/Art/player.json */
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVArtRigComponent> ArtRig;
+
+	/** 脚下的 blob shadow。 */
+	UPROPERTY(VisibleAnywhere, Category = "RV")
+	TObjectPtr<URVBlobShadowComponent> BlobShadow;
 
 	/** 探针接管输入时置 true，跳过键盘轮询与朝向更新。 */
 	bool bSimulatedInput = false;

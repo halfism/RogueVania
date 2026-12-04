@@ -13,6 +13,7 @@ class UMaterialInstanceDynamic;
 class URVMovementComponent;
 class URVWeaponComponent;
 class URVArtRigComponent;
+class URVBlobShadowComponent;
 
 enum class ERVEnemyState : uint8
 {
@@ -77,6 +78,10 @@ public:
 	/** 部件化方块骨架：Content/Art/enemy.json */
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<URVArtRigComponent> ArtRig;
+
+	/** 脚下的 blob shadow。 */
+	UPROPERTY(VisibleAnywhere, Category = "RV")
+	TObjectPtr<URVBlobShadowComponent> BlobShadow;
 
 	/** 骨架建成功时置 true：朝向翻转走 rig 的 X 镜像，VisualRoot 不再转 180°。 */
 	bool bArtRigActive = false;

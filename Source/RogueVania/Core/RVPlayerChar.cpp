@@ -3,6 +3,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Art/RVArtRigComponent.h"
+#include "Art/RVBlobShadow.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVGameMode.h"
 #include "Core/RVMovementComponent.h"
@@ -40,6 +41,9 @@ ARVPlayerChar::ARVPlayerChar()
 	VisualRoot = CreateDefaultSubobject<USceneComponent>(TEXT("VisualRoot"));
 	VisualRoot->SetupAttachment(Capsule);
 	VisualRoot->SetMobility(EComponentMobility::Movable);
+
+	// 脚下的 blob shadow：每帧往下打射线贴地，不跟角色转
+	BlobShadow = CreateDefaultSubobject<URVBlobShadowComponent>(TEXT("BlobShadow"));
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> CubeFinder(TEXT("/Engine/BasicShapes/Cube.Cube"));
 

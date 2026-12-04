@@ -19,6 +19,22 @@ enum class ERVDoorSide : uint8
 	Right
 };
 
+/** 装饰件种类。纯视觉，**永远无碰撞**。 */
+enum class ERVDeco : uint8
+{
+	Pipe,     // 'p' 管道：贴墙的横管
+	Rubble,   // 'r' 碎石：地面上的小石堆
+	Torch,    // 'f' 旗帜火把：墙上的火把
+	Chain     // 'c' 锁链：从天花板垂下
+};
+
+struct FRVDecoration
+{
+	int32 X = 0;
+	int32 Y = 0;
+	ERVDeco Kind = ERVDeco::Pipe;
+};
+
 struct FRVDoorway
 {
 	ERVDoorSide Side = ERVDoorSide::Left;
@@ -30,7 +46,10 @@ struct FRVDoorway
 /**
  * 一个手工房间块。用 ASCII 地图描述：
  *   '#' 实心  '-' 薄板  '.' 空  '<' 左侧门洞  '>' 右侧门洞
+ *   装饰（只画不挡）：'p' 管道  'r' 碎石  'f' 火把  'c' 锁链
  * 行从上到下，列从左到右；内部统一转成「Y 从底部数起」的数组。
+ *
+ * **装饰符号不进 `Cells`**（一律当 Empty），所以碰撞、Validate、布局指纹、box 数全都不受影响。
  */
 struct FRVRoomChunk
 {
@@ -40,6 +59,7 @@ struct FRVRoomChunk
 	int32 Height = 0;
 	TArray<uint8> Cells;
 	TArray<FRVDoorway> Doors;
+	TArray<FRVDecoration> Decorations;
 
 	uint8 CellAt(int32 X, int32 Y) const
 	{

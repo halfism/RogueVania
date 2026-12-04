@@ -20,13 +20,29 @@ namespace
 			{
 				const TCHAR Ch = (X < Line.Len()) ? Line[X] : TEXT('#');
 				uint8 Value = static_cast<uint8>(ERVCell::Empty);
+				ERVDeco Deco = ERVDeco::Pipe;
+				bool bDeco = false;
 				switch (Ch)
 				{
 				case TEXT('#'): Value = static_cast<uint8>(ERVCell::Solid); break;
 				case TEXT('-'): Value = static_cast<uint8>(ERVCell::Platform); break;
+				case TEXT('p'): Deco = ERVDeco::Pipe;   bDeco = true; break;
+				case TEXT('r'): Deco = ERVDeco::Rubble; bDeco = true; break;
+				case TEXT('f'): Deco = ERVDeco::Torch;  bDeco = true; break;
+				case TEXT('c'): Deco = ERVDeco::Chain;  bDeco = true; break;
 				default:        Value = static_cast<uint8>(ERVCell::Empty); break;
 				}
 				Chunk.Cells[Row * Chunk.Width + X] = Value;
+
+				// 装饰只进 Decorations，Cells 里仍然是 Empty —— 碰撞/指纹/box 数一个都不动
+				if (bDeco)
+				{
+					FRVDecoration D;
+					D.X = X;
+					D.Y = Chunk.Height - 1 - Row;
+					D.Kind = Deco;
+					Chunk.Decorations.Add(D);
+				}
 			}
 		}
 
@@ -71,79 +87,79 @@ namespace
 
 		Add(TEXT("start_flat"), TEXT("start"), {
 			TEXT("##############"),
+			TEXT("#........c...#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#f...........#"),
 			TEXT("#............#"),
 			TEXT("#............>"),
 			TEXT("#............>"),
-			TEXT("#............>"),
+			TEXT("#....r.......>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("flat"), TEXT("straight"), {
 			TEXT("##############"),
 			TEXT("#............#"),
+			TEXT("#..pp........#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#...........f#"),
 			TEXT("#............#"),
 			TEXT("<............>"),
 			TEXT("<............>"),
-			TEXT("<............>"),
+			TEXT("<......r.....>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("steps"), TEXT("straight"), {
 			TEXT("##############"),
+			TEXT("#..........c.#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#..f.........#"),
 			TEXT("#............#"),
 			TEXT("<............>"),
 			TEXT("<......###...>"),
-			TEXT("<...######...>"),
+			TEXT("<..r######...>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("platforms_low"), TEXT("straight"), {
 			TEXT("##############"),
+			TEXT("#.....c......#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#f...........#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
 			TEXT("<..----..---->"),
 			TEXT("<............>"),
-			TEXT("<............>"),
+			TEXT("<........r...>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("platforms_high"), TEXT("straight"), {
 			TEXT("##############"),
 			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#...........f#"),
 			TEXT("#............#"),
 			TEXT("#..------....#"),
 			TEXT("#............#"),
+			TEXT("<........p...>"),
 			TEXT("<............>"),
-			TEXT("<............>"),
-			TEXT("<............>"),
+			TEXT("<..r.........>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("pillars"), TEXT("straight"), {
 			TEXT("##############"),
+			TEXT("#....c...c...#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#f...........#"),
 			TEXT("#............#"),
 			TEXT("#...#..#..#..#"),
 			TEXT("<...#..#..#..>"),
 			TEXT("<...#..#..#..>"),
-			TEXT("<...#..#..#..>"),
+			TEXT("<...#.r#..#..>"),
 			TEXT("##############"),
 		});
 
@@ -152,73 +168,73 @@ namespace
 			TEXT("#.......######"),
 			TEXT("#.......######"),
 			TEXT("#.......######"),
+			TEXT("#f.......c...#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
 			TEXT("<............>"),
 			TEXT("<............>"),
-			TEXT("<............>"),
+			TEXT("<.........r..>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("hanging"), TEXT("straight"), {
 			TEXT("##############"),
+			TEXT("#.........c..#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#f...........#"),
 			TEXT("#.....#......#"),
 			TEXT("#.....#......#"),
 			TEXT("<............>"),
 			TEXT("<............>"),
-			TEXT("<............>"),
+			TEXT("<.......r....>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("double_deck"), TEXT("straight"), {
 			TEXT("##############"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#..c.........#"),
+			TEXT("#f...........#"),
 			TEXT("#............#"),
 			TEXT("#......------#"),
-			TEXT("#............#"),
+			TEXT("#..........p.#"),
 			TEXT("<............>"),
 			TEXT("<..------....>"),
-			TEXT("<............>"),
+			TEXT("<........r...>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("climb"), TEXT("straight"), {
 			TEXT("##############"),
+			TEXT("#....c.......#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#...........f#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
 			TEXT("<............>"),
 			TEXT("<........###.>"),
-			TEXT("<......#####.>"),
+			TEXT("<..r...#####.>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("treasure"), TEXT("treasure"), {
 			TEXT("##############"),
+			TEXT("#......c.....#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#f..........f#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
 			TEXT("<............>"),
 			TEXT("<..----......>"),
-			TEXT("<............>"),
+			TEXT("<..........r.>"),
 			TEXT("##############"),
 		});
 
 		Add(TEXT("shop"), TEXT("shop"), {
 			TEXT("##############"),
 			TEXT("#............#"),
+			TEXT("#f..........f#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#...pp.......#"),
 			TEXT("<............>"),
 			TEXT("<............>"),
 			TEXT("<............>"),
@@ -227,14 +243,14 @@ namespace
 
 		Add(TEXT("end_flat"), TEXT("end"), {
 			TEXT("##############"),
+			TEXT("#.....c......#"),
 			TEXT("#............#"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#...........f#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
 			TEXT("<............#"),
 			TEXT("<............#"),
-			TEXT("<............#"),
+			TEXT("<...r........#"),
 			TEXT("##############"),
 		});
 
@@ -242,13 +258,13 @@ namespace
 		// 专门用来验「房间原点 Z 不为 0 时门还能对上」。
 		Add(TEXT("raised"), TEXT("straight"), {
 			TEXT("##############"),
-			TEXT("#............#"),
-			TEXT("#............#"),
+			TEXT("#...c........#"),
+			TEXT("#...........f#"),
 			TEXT("#............#"),
 			TEXT("#............#"),
 			TEXT("<............>"),
 			TEXT("<............>"),
-			TEXT("<............>"),
+			TEXT("<......r.....>"),
 			TEXT("##############"),
 			TEXT("##############"),
 			TEXT("##############"),
@@ -319,6 +335,21 @@ namespace RVRoomLibrary
 				{
 					OutProblems.Add(FString::Printf(TEXT("%s: no floor under door (side=%d y=%d)"),
 						*Chunk.Id.ToString(), static_cast<int32>(Door.Side), Door.Y));
+				}
+			}
+
+			// 装饰件只允许落在空格上，且不能站在门洞那一列（否则门洞里会凭空多出东西）
+			for (const FRVDecoration& Deco : Chunk.Decorations)
+			{
+				if (Chunk.CellAt(Deco.X, Deco.Y) != static_cast<uint8>(ERVCell::Empty))
+				{
+					OutProblems.Add(FString::Printf(TEXT("%s: deco on non-empty cell (%d,%d)"),
+						*Chunk.Id.ToString(), Deco.X, Deco.Y));
+				}
+				if (Deco.X == 0 || Deco.X == Chunk.Width - 1)
+				{
+					OutProblems.Add(FString::Printf(TEXT("%s: deco in door column x=%d"),
+						*Chunk.Id.ToString(), Deco.X));
 				}
 			}
 		}

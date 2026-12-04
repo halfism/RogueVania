@@ -3,6 +3,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Art/RVArtRigComponent.h"
+#include "Art/RVBlobShadow.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVMovementComponent.h"
 #include "Engine/StaticMesh.h"
@@ -71,6 +72,7 @@ ARVEnemy::ARVEnemy()
 
 	Weapon = CreateDefaultSubobject<URVWeaponComponent>(TEXT("Weapon"));
 	ArtRig = CreateDefaultSubobject<URVArtRigComponent>(TEXT("ArtRig"));
+	BlobShadow = CreateDefaultSubobject<URVBlobShadowComponent>(TEXT("BlobShadow"));
 }
 
 void ARVEnemy::BeginPlay()

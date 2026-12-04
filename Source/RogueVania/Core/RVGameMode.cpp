@@ -4,6 +4,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Art/RVArtRigComponent.h"
 #include "Art/RVArtTypes.h"
+#include "Art/RVBlobShadow.h"
 #include "Art/RVFxPool.h"
 #include "Combat/RVEnemy.h"
 #include "Combat/RVDummy.h"
@@ -270,6 +271,12 @@ void ARVGameMode::Tick(float DeltaSeconds)
 	// 先平滑、后吸附。顺序反了等于每帧把像素对齐抹掉。
 	CamFocus = FMath::VInterpTo(CamFocus, Target, DeltaSeconds, 6.0f);
 	PixelRig->SetFocusPoint(CamFocus);
+
+	// 背景视差层跟着相机走（偏移会吸附到 4uu 像素网格）
+	if (LevelBuilder)
+	{
+		LevelBuilder->UpdateParallax(CamFocus.X);
+	}
 }
 
 void ARVGameMode::SpawnRig()
@@ -1348,6 +1355,48 @@ void ARVGameMode::RunM3Probe()
 	Check(bStartOk, TEXT("player-start-valid"),
 		FString::Printf(TEXT("(%.0f, %.0f) %s"), Layout.PlayerStart.X, Layout.PlayerStart.Z,
 			bStartOk ? TEXT("ok") : *StartError));
+
+	// --- 9. B3：装饰件全部无碰撞，且一个都不许混进地形 box ---
+	if (LevelBuilder)
+	{
+		Check(LevelBuilder->GetDecoCount() > 0 && LevelBuilder->AllDecosNoCollision(),
+			TEXT("deco-no-collision"),
+			FString::Printf(TEXT("decos=%d"), LevelBuilder->GetDecoCount()));
+
+		// B3 之前这个种子就是 122 个 box。装饰/门框/视差都不进 Boxes，所以数字必须一字不差。
+		Check(Instances == 122, TEXT("terrain-box-count-unchanged"),
+			FString::Printf(TEXT("%d boxes (baseline 122)"), Instances));
+
+		Check(LevelBuilder->GetParallaxLayerCount() == 2
+				&& FMath::IsNearlyEqual(LevelBuilder->GetParallaxFactor(0), 0.75f)
+				&& FMath::IsNearlyEqual(LevelBuilder->GetParallaxFactor(1), 0.5f),
+			TEXT("parallax-layers"),
+			FString::Printf(TEXT("layers=%d f=%.2f/%.2f"),
+				LevelBuilder->GetParallaxLayerCount(),
+				LevelBuilder->GetParallaxFactor(0), LevelBuilder->GetParallaxFactor(1)));
+	}
+	else
+	{
+		Check(false, TEXT("deco-no-collision"), TEXT("no builder"));
+		Check(false, TEXT("terrain-box-count-unchanged"), TEXT("no builder"));
+		Check(false, TEXT("parallax-layers"), TEXT("no builder"));
+	}
+
+	// --- 10. blob shadow 找到了脚下的地面 ---
+	// 探针本身是定时器触发的，到这里游戏已经跑过若干帧，影子组件必然 Tick 过。
+	if (ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0)))
+	{
+		const URVBlobShadowComponent* Shadow = Player->BlobShadow;
+		const float PlayerZ = Player->GetActorLocation().Z;
+		const bool bShadowOk = Shadow && Shadow->HasGround() && Shadow->GetGroundZ() <= PlayerZ + 1.0f;
+		Check(bShadowOk, TEXT("blob-shadow-on-ground"),
+			Shadow ? FString::Printf(TEXT("ground=%.1f player=%.1f"), Shadow->GetGroundZ(), PlayerZ)
+				: TEXT("no shadow component"));
+	}
+	else
+	{
+		Check(false, TEXT("blob-shadow-on-ground"), TEXT("no player"));
+	}
 
 	// 总览机位：把 1 像素放宽到 16uu，一屏装下整关，专门用来核对房间是否连成一条。
 	// 这是调试视图，正式游玩仍然是 4uu/px。
