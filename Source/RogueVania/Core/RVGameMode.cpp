@@ -15,6 +15,7 @@
 #include "Core/RVHUD.h"
 #include "Core/RVMovementComponent.h"
 #include "Core/RVPixelRig.h"
+#include "Core/RVGlyphs.h"
 #include "Core/RVPlayerChar.h"
 #include "Core/RVTune.h"
 #include "Core/RVTypes.h"
@@ -133,9 +134,10 @@ void ARVGameMode::BeginPlay()
 
 	const bool bM3Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm3probe"));
 	const bool bM4Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm4probe"));
+	const bool bFxShot = FParse::Param(FCommandLine::Get(), TEXT("rvfxshot"));
 
 	// M1/M2 用手搭的沙盒；正常游玩和 M3 走程序化关卡。
-	if (!bM1Probe && !bM2Probe && !bArmsShots && !bMenagerie)
+	if (!bM1Probe && !bM2Probe && !bArmsShots && !bMenagerie && !bFxShot)
 	{
 		ShotName = bM3Probe ? TEXT("M3_Level") : TEXT("Level");
 
@@ -178,7 +180,7 @@ void ARVGameMode::BeginPlay()
 		return;
 	}
 
-	bSpawnDummies = !bM1Probe && !bMenagerie;
+	bSpawnDummies = !bM1Probe && !bMenagerie && !bFxShot;
 	BuildSandbox();
 
 	CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
@@ -234,6 +236,18 @@ void ARVGameMode::BeginPlay()
 		GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunMenagerieShots, 0.35f, false);
 		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.4f, false);
 	}
+	else if (bFxShot)
+	{
+		// B6 特效机位：摆好尘土与翻滚残影后冻结特效池，让截图能稳定拍到它们
+		ShotName = TEXT("Fx_B6");
+		bCameraFollow = false;
+		FTimerHandle HRun;
+		FTimerHandle HShot;
+		FTimerHandle HQuit;
+		GetWorldTimerManager().SetTimer(HRun, this, &ARVGameMode::RunFxShot, 0.35f, false);
+		GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 0.85f, false);
+		GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 1.5f, false);
+	}
 }
 
 void ARVGameMode::Tick(float DeltaSeconds)
@@ -262,7 +276,7 @@ void ARVGameMode::Tick(float DeltaSeconds)
 	}
 
 	// 特效方块跟着游戏时间走：顿帧时它们也会慢下来，这正是想要的效果
-	if (FxPool)
+	if (FxPool && !bFxPaused)
 	{
 		FxPool->StepFx(DeltaSeconds);
 	}
@@ -696,6 +710,47 @@ void ARVGameMode::RunProbe()
 			TEXT("100uu-shows-25px"), FString::Printf(TEXT("%dx%d"), Green.Width(), Green.Height()));
 	}
 
+	// --- 字形表：HUD 全部文字都走它，缺一个字符就等于某个数字画不出来 ---
+	{
+		const FString Required = TEXT("0123456789+-/!%x");
+		int32 Missing = 0;
+		bool bInside = true;
+		for (int32 i = 0; i < Required.Len(); ++i)
+		{
+			const uint8* Rows = RVGlyphs::Get(Required[i]);
+			if (!Rows)
+			{
+				++Missing;
+				continue;
+			}
+			int32 Lit = 0;
+			for (int32 Row = 0; Row < RVGlyphs::GlyphH; ++Row)
+			{
+				if ((Rows[Row] & 0xE0) != 0)
+				{
+					bInside = false;   // 用了第 5 列以后，字形会比 5 宽
+				}
+				uint8 Bits = Rows[Row];
+				while (Bits != 0)
+				{
+					Lit += (Bits & 1);
+					Bits >>= 1;
+				}
+			}
+			if (Lit == 0)
+			{
+				++Missing;   // 全空字形等于没这个字符
+			}
+		}
+		Check(Missing == 0 && bInside, TEXT("glyphs-complete"),
+			FString::Printf(TEXT("missing=%d inside5col=%d glyphs=%d"),
+				Missing, bInside ? 1 : 0, RVGlyphs::GetGlyphCount()));
+
+		// "100/100"：7 个字形 x 5 列 + 6 个字距 = 41 内部像素
+		const int32 W = RVGlyphs::Measure(TEXT("100/100"));
+		Check(W == 41, TEXT("glyph-width"), FString::Printf(TEXT("%dpx (expect 41)"), W));
+	}
+
 	ProbeSummary = FString::Printf(TEXT("M0 probe pass=%d fail=%d"), ProbePass, ProbeFail);
 	if (ProbeFail == 0)
 	{
@@ -955,6 +1010,42 @@ void ARVGameMode::RunM1Probe()
 	}
 	Check(FMath::Abs(RollTravel - RVTune::RollDist()) < 45.0f, TEXT("roll-distance"),
 		FString::Printf(TEXT("%.1fuu target %.1f"), RollTravel, RVTune::RollDist()));
+
+	// --- 10c. 起跳与落地各溅一次尘土（纯表现，不该影响上面的物理断言） ---
+	if (FxPool)
+	{
+		M->ResetState(Ground);
+		Player->TickFx(Dt);          // 让"是否在地面"的快照先归位
+		Player->TickFx(Dt);
+		FxPool->ClearAll();
+		const int32 Before = FxPool->GetTotalSpawned();
+
+		{
+			FRVInputState Jump;
+			Jump.bJumpPressed = true;
+			Jump.bJumpHeld = true;
+			for (int32 i = 0; i < 400; ++i)
+			{
+				if (i > 0)
+				{
+					Jump.ClearEdges();
+				}
+				M->SetInput(Jump);
+				M->StepFixed(Dt);
+				Player->TickFx(Dt);
+			}
+		}
+
+		// 起跳 3 块 + 落地 5 块；>= 6 说明两个时机都抓到了
+		const int32 Spawned = FxPool->GetTotalSpawned() - Before;
+		Check(Spawned >= 6, TEXT("jump-and-land-dust"),
+			FString::Printf(TEXT("spawned=%d"), Spawned));
+		FxPool->ClearAll();
+	}
+	else
+	{
+		Check(false, TEXT("jump-and-land-dust"), TEXT("no pool"));
+	}
 
 	// --- 11. 相机吸附：给定焦点，位置必须落在 4uu 网格上 ---
 	// 不依赖"相机 Tick 已经跑过"，直接算给确定答案。
@@ -1242,6 +1333,41 @@ void ARVGameMode::RunM2Probe()
 	else
 	{
 		Check(false, TEXT("trail-spawns-and-expires"), TEXT("no rig or pool"));
+	}
+
+	// --- 11b. 翻滚留三帧残影（每帧两块：躯干 + 头） ---
+	if (FxPool)
+	{
+		ResetAll();
+		// 先让落地快照归位，否则"刚落地"会多溅一次尘土，把残影数掩盖掉
+		Player->TickFx(Dt);
+		Player->TickFx(Dt);
+		FxPool->ClearAll();
+		const int32 Before = FxPool->GetTotalSpawned();
+
+		FRVInputState Roll;
+		Roll.bRollPressed = true;
+		M->SetInput(Roll);
+		M->StepFixed(Dt);
+		Player->TickFx(Dt);
+
+		FRVInputState Idle;
+		for (int32 i = 0; i < 80 && M->IsRolling(); ++i)
+		{
+			M->SetInput(Idle);
+			M->StepFixed(Dt);
+			Player->TickFx(Dt);
+		}
+
+		const int32 Spawned = FxPool->GetTotalSpawned() - Before;
+		Check(Spawned >= 6, TEXT("roll-spawns-afterimages"),
+			FString::Printf(TEXT("%d boxes = 3 frames x 2 (rolling end=%d)"),
+				Spawned, M->IsRolling() ? 1 : 0));
+		FxPool->ClearAll();
+	}
+	else
+	{
+		Check(false, TEXT("roll-spawns-afterimages"), TEXT("no pool"));
 	}
 
 	// --- 12. 命中火花：一次真实命中至少溅出 4 个 ---
@@ -1869,6 +1995,33 @@ void ARVGameMode::RunM4Probe()
 		PixelRig->SetFocusPoint(CamFocus);
 	}
 
+	// 截图用：让 HUD 上同时出现敌人血条与伤害飘字。只影响截图，不参与断言 ——
+	// 飘字寿命 0.62s，而截图在 1.4s，所以这里用定时器在拍照前 0.25s 才生成。
+	if (E0 && E0->IsAlive())
+	{
+		FTimerHandle HHudDemo;
+		GetWorldTimerManager().SetTimer(HHudDemo,
+			FTimerDelegate::CreateWeakLambda(this, [this, E0]()
+			{
+				if (!IsValid(E0) || !E0->IsAlive())
+				{
+					return;
+				}
+				// 只削到"还剩一点"，避免把演示用的敌人打死（死了血条就不画了）
+				const float Hp = E0->GetHealth();
+				FRVHitInfo Demo;
+				Demo.Damage = FMath::Min(6.0f, FMath::Max(0.0f, Hp - 1.0f));
+				Demo.Knockback = 0.0f;
+				Demo.Dir = -1;
+				Demo.SourceLocation = E0->GetActorLocation() + FVector(60.0f, 0.0f, 0.0f);
+				E0->ReceiveHit(Demo);
+
+				const FVector P = E0->GetActorLocation();
+				AddDamageNumber(P + FVector(0.0f, 0.0f, 130.0f), 6.0f, false);
+				AddDamageNumber(P + FVector(-30.0f, 0.0f, 190.0f), 21.0f, true);
+			}), 0.72f, false);
+	}
+
 	ProbeSummary = FString::Printf(TEXT("M4 probe pass=%d fail=%d"), ProbePass, ProbeFail);
 	if (ProbeFail == 0)
 	{
@@ -2203,4 +2356,58 @@ void ARVGameMode::RunMenagerieShots()
 			Shot(TEXT("Art_B4_3_active"));
 		}
 	});
+}
+
+// ---------------------------------------------------------------- B6 特效机位
+
+void ARVGameMode::RunFxShot()
+{
+	UWorld* World = GetWorld();
+	if (!World || !FxPool)
+	{
+		return;
+	}
+
+	bCameraFollow = false;
+	bHitStopEnabled = false;
+
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move)
+	{
+		return;
+	}
+
+	// 沙盒平地段顶面 z=0：胶囊中心要抬到半高（100），特效按脚底 z=0 摆
+	const FVector Stand(-900.0f, 0.0f, 100.0f);
+	const FVector Feet(Stand.X, 0.0f, 0.0f);
+
+	Player->bSimulatedInput = true;
+	Player->Move->SetSimulatedExternal(true);
+	Player->Move->SetFacing(1);
+	Player->Move->ResetState(Stand);
+
+	CamFocus = FVector(Stand.X - 110.0f, 0.0f, 120.0f);
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(CamFocus);
+		PixelRig->SnapToFocus();
+	}
+
+	FxPool->ClearAll();
+
+	// 落地尘土：先生成再推进 0.10s，让它从脚底张开（不推进会全叠在一个点上）
+	RVFx::Dust(World, Feet, 6, 1.1f);
+	FxPool->StepFx(0.10f);
+
+	// 翻滚三帧残影：向 -X 拖出 70/140/210uu（间距大于剪影宽度，三帧才分得开）
+	for (int32 i = 0; i < 3; ++i)
+	{
+		RVFx::Ghost(World, Feet - FVector(70.0f * static_cast<float>(i + 1), 0.0f, 0.0f), 1);
+	}
+
+	// 冻结：残影寿命只有 0.16s，不冻结根本等不到截图
+	bFxPaused = true;
+
+	UE_LOG(LogRV, Display, TEXT("[RV] fx shot: live=%d (3 ghosts x 2 boxes + 6 dust)"),
+		FxPool->GetLiveCount());
 }

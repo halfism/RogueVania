@@ -72,6 +72,15 @@ public:
 	/** 探针用：按固定步长推进无敌/闪白计时器。 */
 	void StepTimers(float DeltaSeconds);
 
+	/**
+	 * 表现层：起跳/落地尘土 + 翻滚残影。纯视觉，不改物理。
+	 *
+	 * 之所以用"上一帧状态快照"判断而不是监听移动组件的事件：
+	 * 移动组件的 Tick 与角色 Tick 的先后顺序不稳定，事件会漏或重。
+	 * 快照法两种顺序都对 —— 只要求"状态变化在下一帧被看到"。
+	 */
+	void TickFx(float DeltaSeconds);
+
 	/** 胶囊中心相对脚底的高度，摆位置时用。 */
 	float GetHalfHeight() const;
 
@@ -103,4 +112,9 @@ private:
 	int32 PanelLastDir = 0;
 	float PanelDelay = 0.0f;
 	float PanelRepeat = 0.0f;
+
+	// --- TickFx 用的状态快照 ---
+	bool bFxWasOnGround = true;
+	float FxPrevVZ = 0.0f;
+	int32 RollGhostCount = 0;
 };

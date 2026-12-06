@@ -78,4 +78,18 @@ namespace RVFx
 
 	/** 挥击弧线：在刀尖轨迹上留一个渐隐方块。 */
 	void Trail(UWorld* World, const FVector& Pos, const FLinearColor& Color);
+
+	/**
+	 * 起跳 / 落地尘土：从脚底朝两侧散开、向上微浮。
+	 * Spread 是倍率（起跳小、落地大），颜色用地形尘土的暗灰褐 —— 比角色色暗一档，
+	 * 才不会抢角色剪影。角度与速度是确定性公式，同一帧截图可复现。
+	 */
+	void Dust(UWorld* World, const FVector& Feet, int32 Count, float Spread);
+
+	/**
+	 * 翻滚残影：在身体位置留一块深色剪影（躯干 + 头两块），靠池的收缩机制淡出。
+	 * 用不透明深色而不是半透明：M_RVFlat 是不透明平涂，半透明要再开一个材质，
+	 * 而 480x270 下"比角色暗一档的实心剪影"读起来就是残影。
+	 */
+	void Ghost(UWorld* World, const FVector& Feet, int32 Facing);
 }

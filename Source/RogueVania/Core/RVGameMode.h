@@ -57,6 +57,8 @@ public:
 	ARVFxPool* GetFxPool() const { return FxPool; }
 	const FRVLevelLayout& GetLayout() const { return Layout; }
 	int32 GetEnemyCount() const { return Enemies.Num(); }
+	/** HUD 画敌人头顶血条用（只读）。 */
+	const TArray<TObjectPtr<ARVEnemy>>& GetEnemies() const { return Enemies; }
 
 	/** 远程敌人出手时调它生成一颗飞行体（由 GameMode 统一持有，方便探针步进）。 */
 	ARVProjectile* SpawnProjectile(const FVector& Start, const FVector& Velocity, float Damage,
@@ -94,6 +96,8 @@ protected:
 	void RunArmsShots();
 	/** B4 验收：三种敌人并排图鉴（待机 / 前摇 / 出手）。 */
 	void RunMenagerieShots();
+	/** B6 验收：摆好尘土与翻滚残影后冻结特效池（否则 0.16s 就散没了）。 */
+	void RunFxShot();
 	void RequestShot(const FString& Name);
 
 	/** 往直通房间里撒敌人（按布局种子确定性地撒）。 */
@@ -109,6 +113,9 @@ protected:
 
 	/** 已经渲染过的帧数。首帧常因编译着色器卡住，截图要等它过去。 */
 	int32 FrameCount = 0;
+
+	/** 冻结特效池（只用于特效机位截图）。 */
+	bool bFxPaused = false;
 
 	ARVDummy* FrontDummy = nullptr;
 	ARVDummy* BackDummy = nullptr;

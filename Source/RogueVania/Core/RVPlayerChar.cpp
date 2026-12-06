@@ -5,6 +5,7 @@
 #include "Art/RVArtRigComponent.h"
 #include "Art/RVArtMaterial.h"
 #include "Art/RVBlobShadow.h"
+#include "Art/RVFxPool.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVGameMode.h"
 #include "Core/RVMovementComponent.h"
@@ -201,6 +202,7 @@ void ARVPlayerChar::Tick(float DeltaSeconds)
 
 	StepTimers(DeltaSeconds);
 	AnimateArt(DeltaSeconds);
+	TickFx(DeltaSeconds);
 
 	if (bSimulatedInput)
 	{
@@ -302,6 +304,51 @@ void ARVPlayerChar::PollInput(float DeltaSeconds)
 	bPrevAttack = bAttack;
 
 	Move->SetInput(In);
+}
+
+void ARVPlayerChar::TickFx(float DeltaSeconds)
+{
+	(void)DeltaSeconds;   // 尘土/残影按状态跳变触发，不需要累计时间
+
+	if (!Move)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	const FVector Feet = GetActorLocation() - FVector(0.0f, 0.0f, GetHalfHeight());
+	const bool bGround = Move->IsOnGround();
+	const float VZ = Move->GetRVVelocity().Z;
+
+	// 起跳：离地那一帧向上速度还很大
+	if (bFxWasOnGround && !bGround && VZ > 200.0f)
+	{
+		RVFx::Dust(World, Feet, 3, 0.6f);
+	}
+	// 落地：只在下落速度够快时溅（慢慢蹭下台阶不该冒烟）
+	else if (!bFxWasOnGround && bGround && FxPrevVZ < -260.0f)
+	{
+		RVFx::Dust(World, Feet, 5, 1.0f);
+	}
+
+	bFxWasOnGround = bGround;
+	FxPrevVZ = VZ;
+
+	// 翻滚残影：0 / 0.10 / 0.20s 各留一帧，正好三帧（翻滚全程 0.35s）
+	if (Move->IsRolling())
+	{
+		const int32 Want = FMath::Clamp(
+			1 + FMath::FloorToInt(Move->GetRollElapsed() / 0.10f), 1, 3);
+		while (RollGhostCount < Want)
+		{
+			RVFx::Ghost(World, Feet, Move->GetFacing());
+			++RollGhostCount;
+		}
+	}
+	else
+	{
+		RollGhostCount = 0;
+	}
 }
 
 void ARVPlayerChar::TickTunePanel(float DeltaSeconds, APlayerController* PC)

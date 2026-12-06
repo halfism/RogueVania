@@ -4,6 +4,21 @@
 #include "GameFramework/HUD.h"
 #include "RVHUD.generated.h"
 
+class ARVGameMode;
+class ARVPixelRig;
+class ARVPlayerChar;
+
+/**
+ * 像素 HUD。
+ *
+ * 全部按**内部像素**（480x270）布局，再乘整数倍率画到屏幕 —— 这样 4x 放大时
+ * 每条线都落在像素网格上，血条边缘是硬的，字也不是糊的。
+ *
+ * 两层结构：
+ *   正式 HUD（默认）：血条 + 武器槽 + 敌人头顶血条 + 伤害飘字
+ *   调试叠层（-rvdebug）：视口信息 / 移动与武器状态 / F1 调参面板
+ * -rvcleanhud 比 -rvdebug 更狠：连正式 HUD 也不画，截图只留画面本身（探针截图用）。
+ */
 UCLASS()
 class ROGUEVANIA_API ARVHUD : public AHUD
 {
@@ -24,6 +39,27 @@ private:
 	 */
 	void DrawVignette(float ScaleX, float ScaleY);
 
-	/** -rvcleanhud：截图用，关掉所有调试叠层（只留暗角）。 */
+	/** 世界坐标 -> 内部像素坐标。屏幕外（含 40px 余量）返回 false。 */
+	bool WorldToInternal(const ARVPixelRig* Rig, const FVector& World, FVector2D& Out) const;
+
+	/** 血条（带"延迟掉血"第二层 + 四等分刻度）+ 血量数字。 */
+	void DrawPlayerBar(const ARVPlayerChar* Player, float Pixel);
+
+	/** 左下武器槽：第 1 格当前武器高亮，第 2 格为空槽。 */
+	void DrawWeaponSlots(const ARVPlayerChar* Player, float Pixel, float InternalH);
+
+	/** 受过伤的敌人头顶血条（满血不画）。 */
+	void DrawEnemyBars(const ARVGameMode* GameMode, const ARVPixelRig* Rig, float Pixel);
+
+	/** 点阵伤害飘字。颜色只分"亮 / 暗"两档，像素统计才不会出现中间灰阶。 */
+	void DrawDamageNumbers(const ARVGameMode* GameMode, const ARVPixelRig* Rig, float Pixel);
+
+	/** -rvdebug：旧的调试叠层。 */
+	void DrawDebugOverlay(float ScaleX, bool bInteger);
+
 	bool bCleanHud = false;
+	bool bDebugHud = false;
+
+	/** 延迟掉血条的比例：受击后以固定速度追上真实血量。 */
+	float HpLagFrac = 1.0f;
 };

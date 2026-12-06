@@ -188,3 +188,52 @@ void RVFx::Trail(UWorld* World, const FVector& Pos, const FLinearColor& Color)
 		Pool->SpawnBox(Pos, FVector::ZeroVector, FVector(10.0f, 10.0f, 10.0f), Color, 0.10f);
 	}
 }
+
+void RVFx::Dust(UWorld* World, const FVector& Feet, int32 Count, float Spread)
+{
+	ARVFxPool* Pool = RVFx::Pool(World);
+	if (!Pool || Count <= 0)
+	{
+		return;
+	}
+
+	// 尘土的线性值由 sRGB (126,116,100) 反推：比地形表层（92,102,130）更暖更暗。
+	const FLinearColor DustColor(0.209f, 0.207f, 0.128f);
+
+	for (int32 i = 0; i < Count; ++i)
+	{
+		const float Side = (i % 2 == 0) ? -1.0f : 1.0f;
+		const float Speed = (90.0f + 40.0f * static_cast<float>((i * 5) % 3)) * Spread;
+		const float Rise = 70.0f + 30.0f * static_cast<float>((i * 7) % 3);
+		const float Size = 11.0f + 4.0f * static_cast<float>(i % 3);
+
+		Pool->SpawnBox(
+			Feet + FVector(Side * 6.0f, 0.0f, 5.0f),
+			FVector(Side * Speed, 0.0f, Rise),
+			FVector(Size, Size, Size),
+			DustColor,
+			0.24f);
+	}
+}
+
+void RVFx::Ghost(UWorld* World, const FVector& Feet, int32 Facing)
+{
+	ARVFxPool* Pool = RVFx::Pool(World);
+	if (!Pool)
+	{
+		return;
+	}
+
+	// sRGB (130,60,26)：玩家橙压两档，暗到只留剪影，又还能在近黑背景上看见。
+	const FLinearColor GhostColor(0.223f, 0.045f, 0.012f);
+	const float Dir = (Facing >= 0) ? 1.0f : -1.0f;
+
+	// 拖尾偏在身后：读起来是"从哪边滚过来的"。
+	// 翻滚是"团成一团"的姿态，所以残影做成低矮的宽块（总高约 110uu，站姿是 200uu），
+	// 而不是站姿的三段 —— 三段在 4uu/px 下宽度只差 1px，会看成一排骨柱。
+	const FVector Back = Feet + FVector(-Dir * 10.0f, 0.0f, 0.0f);
+	Pool->SpawnBox(Back + FVector(0.0f, 0.0f, 44.0f),
+		FVector::ZeroVector, FVector(46.0f, 26.0f, 80.0f), GhostColor, 0.16f);
+	Pool->SpawnBox(Back + FVector(0.0f, 0.0f, 96.0f),
+		FVector::ZeroVector, FVector(30.0f, 24.0f, 28.0f), GhostColor, 0.16f);
+}
