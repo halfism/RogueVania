@@ -1,5 +1,6 @@
 #include "Art/RVFxPool.h"
 
+#include "Art/RVArtMaterial.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Core/RVGameMode.h"
@@ -29,7 +30,8 @@ int32 ARVFxPool::SpawnBox(const FVector& Pos, const FVector& Velocity, const FVe
 	}
 	if (!BaseMat)
 	{
-		BaseMat = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
+		// 弧线/火花是自发光特效：必须平涂，带高光带会变成带描边的碎片。
+		BaseMat = RVArtMaterial::Flat();
 	}
 	if (!CubeMesh || !BaseMat || Life <= 0.0f)
 	{

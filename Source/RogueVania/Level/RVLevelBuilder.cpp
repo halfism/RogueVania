@@ -1,5 +1,6 @@
 #include "Level/RVLevelBuilder.h"
 
+#include "Art/RVArtMaterial.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -51,6 +52,7 @@ void ARVLevelBuilder::ClearLevel()
 
 	DestroyAll(Boxes);
 	DestroyAll(Decos);
+	DestroyAll(Glows);
 	DestroyAll(ParallaxLayers);
 	ParallaxFactors.Reset();
 	ParallaxBaseX.Reset();
@@ -64,18 +66,7 @@ void ARVLevelBuilder::ClearLevel()
 
 UMaterialInstanceDynamic* ARVLevelBuilder::MakeMID(const FLinearColor& Color)
 {
-	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
-	if (!BaseMat)
-	{
-		return nullptr;
-	}
-	UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(BaseMat, this);
-	if (MID)
-	{
-		MID->SetVectorParameterValue(TEXT("Tint"), Color);
-	}
-	return MID;
+	return RVArtMaterial::MakeShaded(this, Color);
 }
 
 void ARVLevelBuilder::AddBox(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID)
@@ -155,6 +146,39 @@ void ARVLevelBuilder::AddDeco(const FVector& Center, const FVector& Size, UMater
 	Decos.Add(Actor);
 }
 
+void ARVLevelBuilder::AddGlow(const FVector& Center, const FVector& Size,
+	const FLinearColor& Color, float Gain)
+{
+	UWorld* World = GetWorld();
+	UMaterialInstanceDynamic* MID = RVArtMaterial::MakeGlow(this, Color, Gain);
+	if (!World || !CubeMesh || !MID)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(
+		AStaticMeshActor::StaticClass(), Center, FRotator::ZeroRotator, Params);
+	if (!Actor)
+	{
+		return;
+	}
+
+	Actor->SetMobility(EComponentMobility::Movable);
+	UStaticMeshComponent* Mesh = Actor->GetStaticMeshComponent();
+	Mesh->SetStaticMesh(CubeMesh);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCollisionProfileName(TEXT("NoCollision"));
+	Mesh->SetCastShadow(false);
+	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->SetWorldScale3D(Size / 100.0f);
+	Mesh->SetWorldLocation(Center);
+	Mesh->SetMaterial(0, MID);
+
+	Glows.Add(Actor);
+}
+
 void ARVLevelBuilder::BuildLevel(const FRVLevelLayout& Layout)
 {
 	ClearLevel();
@@ -170,10 +194,12 @@ void ARVLevelBuilder::BuildLevel(const FRVLevelLayout& Layout)
 	}
 
 	// 地形四档：表层 / 岩体 / 深层 / 薄板。验收要求地形主色 <= 4 种。
-	SurfaceMID = MakeMID(FLinearColor(0.40f, 0.45f, 0.55f));
-	BodyMID = MakeMID(FLinearColor(0.22f, 0.26f, 0.33f));
-	DeepMID = MakeMID(FLinearColor(0.12f, 0.14f, 0.20f));
-	PlatformMID = MakeMID(FLinearColor(0.52f, 0.58f, 0.70f));
+	// 颜色一律「先定 sRGB 目标，再反推线性」：管线有色调映射压缩，
+	// 直接写线性值会让次要通道被提亮，深红变成粉色（实测 0.80/0.19/0.21 → 220/128/131）。
+	SurfaceMID = MakeMID(FLinearColor(0.1070f, 0.1329f, 0.2232f));   // sRGB (92,102,130)
+	BodyMID = MakeMID(FLinearColor(0.0395f, 0.0513f, 0.0976f));      // sRGB (56,64,88)
+	DeepMID = MakeMID(FLinearColor(0.0160f, 0.0212f, 0.0452f));      // sRGB (34,40,60)
+	PlatformMID = MakeMID(FLinearColor(0.1812f, 0.2232f, 0.3515f));  // sRGB (118,130,160)
 	if (bFlatTerrain)
 	{
 		// -rvflat：全部退回同一色，用来和分层效果对比
@@ -181,17 +207,34 @@ void ARVLevelBuilder::BuildLevel(const FRVLevelLayout& Layout)
 		DeepMID = SurfaceMID;
 	}
 
-	BackdropMID = MakeMID(FLinearColor(0.055f, 0.065f, 0.09f));
-	PipeMID = MakeMID(FLinearColor(0.14f, 0.30f, 0.34f));
-	RubbleMID = MakeMID(FLinearColor(0.30f, 0.33f, 0.41f));
-	ChainMID = MakeMID(FLinearColor(0.24f, 0.26f, 0.32f));
-	FlameMID = MakeMID(FLinearColor(0.95f, 0.55f, 0.12f));
-	DoorMID = MakeMID(FLinearColor(0.10f, 0.075f, 0.065f));
-	FrameMID = MakeMID(FLinearColor(0.46f, 0.38f, 0.28f));
+	BackdropMID = MakeMID(FLinearColor(0.0052f, 0.0060f, 0.0116f));  // sRGB (16,18,28)
+	PipeMID = MakeMID(FLinearColor(0.0160f, 0.1070f, 0.1384f));      // sRGB (34,92,104)
+	RubbleMID = MakeMID(FLinearColor(0.0685f, 0.0802f, 0.1274f));    // sRGB (74,80,100)
+	ChainMID = MakeMID(FLinearColor(0.0423f, 0.0482f, 0.0762f));     // sRGB (58,62,78)
+	FlameMID = RVArtMaterial::MakeFlat(this, FLinearColor(1.0000f, 0.3050f, 0.0212f));  // sRGB (255,150,40)
+	DoorMID = MakeMID(FLinearColor(0.0130f, 0.0080f, 0.0080f));      // sRGB (30,22,22)
+	FrameMID = MakeMID(FLinearColor(0.1620f, 0.0976f, 0.0423f));     // sRGB (112,88,58)
 	// 视差层用偏紫的暗色：地形是灰蓝，背景柱如果也用灰蓝就跟深层岩体分不开了
 	// （第一版 MidMID 和 DeepMID 同值，两层背景和深层地形渲染出来一模一样）。
-	FarMID = MakeMID(FLinearColor(0.070f, 0.060f, 0.130f));
-	MidMID = MakeMID(FLinearColor(0.100f, 0.090f, 0.190f));
+	FarMID = MakeMID(FLinearColor(0.0103f, 0.0080f, 0.0296f));       // sRGB (26,22,48)
+	MidMID = MakeMID(FLinearColor(0.0176f, 0.0130f, 0.0513f));       // sRGB (36,30,64)
+
+	// 景深雾化：相机在 -Y 往 +Y 看，Y 越大越远。地形正面在 y=-120（不受影响），
+	// 装饰在 y≈+60，视差层 y=420/520，背景板 y=600 —— 越远越往雾色沉。
+	// 角色与武器的 MID 默认 FogAmount=0，所以前景永远最跳。
+	const FLinearColor FogColor(0.0037f, 0.0044f, 0.0091f);          // sRGB (12,14,24)
+	const float FogStart = 40.0f;
+	const float FogRange = 560.0f;
+	for (UMaterialInstanceDynamic* MID : { SurfaceMID.Get(), BodyMID.Get(), DeepMID.Get(),
+		PlatformMID.Get(), PipeMID.Get(), RubbleMID.Get(), ChainMID.Get(),
+		DoorMID.Get(), FrameMID.Get(), FarMID.Get(), MidMID.Get() })
+	{
+		RVArtMaterial::SetFog(MID, 0.85f, FogColor, FogStart, FogRange);
+	}
+	// 背景板：整块板吃满雾色（单一值，不会出现第二种背景色），并且关掉明暗带
+	// —— 它比视野大得多，高光带会变成屏幕上一条横线。
+	RVArtMaterial::SetFog(BackdropMID, 1.0f, FogColor, FogStart, FogRange);
+	RVArtMaterial::SetNoShade(BackdropMID);
 
 	for (const FRVRoomPlacement& Placement : Layout.Rooms)
 	{
@@ -207,8 +250,8 @@ void ARVLevelBuilder::BuildLevel(const FRVLevelLayout& Layout)
 		SpawnParallax(Layout);
 	}
 
-	UE_LOG(LogRV, Display, TEXT("[RV] level built: %d rooms, %d boxes, %d decos, %d parallax layers%s"),
-		Layout.Rooms.Num(), Boxes.Num(), Decos.Num(), ParallaxLayers.Num(),
+	UE_LOG(LogRV, Display, TEXT("[RV] level built: %d rooms, %d boxes, %d decos, %d glows, %d parallax layers%s"),
+		Layout.Rooms.Num(), Boxes.Num(), Decos.Num(), Glows.Num(), ParallaxLayers.Num(),
 		bNoDeco ? TEXT(" (deco off)") : TEXT(""));
 }
 
@@ -414,11 +457,16 @@ void ARVLevelBuilder::SpawnDecorations(const FRVRoomChunk& Chunk, const FVector&
 			break;
 
 		case ERVDeco::Torch:
-			// 墙上的火把：深色支架 + 一团火
+			// 墙上的火把：深色支架 + 一团火 + 一圈加色光晕
 			AddDeco(FVector(CellX, Depth * 0.5f - 70.0f, CellZ + 40.0f),
 				FVector(12.0f, 20.0f, 40.0f), ChainMID);
 			AddDeco(FVector(CellX, Depth * 0.5f - 72.0f, CellZ + 70.0f),
 				FVector(20.0f, 20.0f, 24.0f), FlameMID);
+			// 光晕放在火焰**前面**（更小的 Y = 更靠近相机），否则被火焰自己挡住。
+			// 半径给到 3 倍火焰宽：暖色光打在周围墙面上，是"火把照亮墙"的主要来源。
+			AddGlow(FVector(CellX, Depth * 0.5f - 80.0f, CellZ + 70.0f),
+				FVector(300.0f, 4.0f, 300.0f),
+				FLinearColor(0.55f, 0.26f, 0.06f), 0.55f);
 			break;
 
 		case ERVDeco::Chain:

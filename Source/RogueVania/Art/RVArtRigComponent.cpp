@@ -1,6 +1,7 @@
 #include "Art/RVArtRigComponent.h"
 
 #include "Art/RVFxPool.h"
+#include "Art/RVArtMaterial.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
@@ -134,8 +135,8 @@ bool URVArtRigComponent::BuildInto(const FRVArtSpec& Spec, USceneComponent* Pare
 		return false;
 	}
 
-	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
+	UMaterialInterface* ShadedMat = RVArtMaterial::Shaded();
+	UMaterialInterface* FlatMat = RVArtMaterial::Flat();
 
 	USceneComponent* RootComp = NewObject<USceneComponent>(Owner);
 	RootComp->SetMobility(EComponentMobility::Movable);
@@ -183,14 +184,20 @@ bool URVArtRigComponent::BuildInto(const FRVArtSpec& Spec, USceneComponent* Pare
 			const FName Key = QualifyRole(GroupPrefix, Role);
 
 			UMaterialInstanceDynamic* MID = RoleMIDs.FindRef(Key);
-			if (!MID && BaseMat)
+			if (!MID)
 			{
-				MID = UMaterialInstanceDynamic::Create(BaseMat, Owner);
-				if (MID)
+				// glow 是自发光件：必须平涂，带高光带会变成一块发白的砖。
+				const bool bGlow = (Role == TEXT("glow"));
+				UMaterialInterface* BaseMat = bGlow ? FlatMat : ShadedMat;
+				if (BaseMat)
 				{
-					const FLinearColor* Color = Spec.Palette.Find(Role);
-					MID->SetVectorParameterValue(TEXT("Tint"), Color ? *Color : FLinearColor::White);
-					RoleMIDs.Add(Key, MID);
+					MID = UMaterialInstanceDynamic::Create(BaseMat, Owner);
+					if (MID)
+					{
+						const FLinearColor* Color = Spec.Palette.Find(Role);
+						MID->SetVectorParameterValue(TEXT("Tint"), Color ? *Color : FLinearColor::White);
+						RoleMIDs.Add(Key, MID);
+					}
 				}
 			}
 

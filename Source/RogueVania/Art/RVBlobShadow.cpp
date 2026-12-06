@@ -1,5 +1,6 @@
 #include "Art/RVBlobShadow.h"
 
+#include "Art/RVArtMaterial.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -24,9 +25,7 @@ void URVBlobShadowComponent::BeginPlay()
 	}
 
 	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
-	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
-	if (!Cube || !BaseMat)
+	if (!Cube)
 	{
 		return;
 	}
@@ -46,10 +45,10 @@ void URVBlobShadowComponent::BeginPlay()
 	Plate->RegisterComponent();
 	Owner->AddInstanceComponent(Plate);
 
-	MID = UMaterialInstanceDynamic::Create(BaseMat, Owner);
+	// 影子是自发光件里最暗的一块：必须平涂，带高光带会在脚下一条亮线。
+	MID = RVArtMaterial::MakeFlat(Owner, FLinearColor(0.03f, 0.035f, 0.05f));
 	if (MID)
 	{
-		MID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.03f, 0.035f, 0.05f));
 		Plate->SetMaterial(0, MID);
 	}
 	Plate->SetVisibility(false);

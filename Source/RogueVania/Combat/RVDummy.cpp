@@ -1,5 +1,6 @@
 #include "Combat/RVDummy.h"
 
+#include "Art/RVArtMaterial.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Core/RVGameMode.h"
@@ -68,17 +69,11 @@ void ARVDummy::BeginPlay()
 	LastDamage = 0.0f;
 	HitCount = 0;
 
-	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
-	if (BaseMat)
+	if (UMaterialInstanceDynamic* MID = RVArtMaterial::MakeShaded(this, BaseColor))
 	{
-		BodyMID = UMaterialInstanceDynamic::Create(BaseMat, this);
-		if (BodyMID)
-		{
-			BodyMID->SetVectorParameterValue(TEXT("Tint"), BaseColor);
-			Body->SetMaterial(0, BodyMID);
-			Head->SetMaterial(0, BodyMID);
-		}
+		BodyMID = MID;
+		Body->SetMaterial(0, BodyMID);
+		Head->SetMaterial(0, BodyMID);
 	}
 }
 

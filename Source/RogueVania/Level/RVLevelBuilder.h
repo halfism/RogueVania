@@ -39,6 +39,7 @@ public:
 
 	int32 GetBoxCount() const { return Boxes.Num(); }
 	int32 GetDecoCount() const { return Decos.Num(); }
+	int32 GetGlowCount() const { return Glows.Num(); }
 	int32 GetParallaxLayerCount() const { return ParallaxLayers.Num(); }
 	float GetParallaxFactor(int32 Index) const;
 	/** 所有装饰/门框 actor 都必须是无碰撞。 */
@@ -52,6 +53,8 @@ private:
 	void AddBox(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID);
 	void AddDeco(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID,
 		AActor* Parent = nullptr);
+	/** 加色光晕：一块正对相机的薄板，材质自己算径向衰减。不进 Decos（探针按无碰撞统计装饰）。 */
+	void AddGlow(const FVector& Center, const FVector& Size, const FLinearColor& Color, float Gain);
 	UMaterialInstanceDynamic* MakeMID(const FLinearColor& Color);
 
 	void BuildRoom(const FRVRoomPlacement& Placement);
@@ -65,6 +68,10 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AActor>> Decos;
+
+	/** 加色光晕板（无碰撞，不参与装饰统计）。 */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<AActor>> Glows;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AActor>> ParallaxLayers;

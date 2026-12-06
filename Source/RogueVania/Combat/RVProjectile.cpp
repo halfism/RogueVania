@@ -1,6 +1,7 @@
 #include "Combat/RVProjectile.h"
 
 #include "Art/RVArtRigComponent.h"
+#include "Art/RVArtMaterial.h"
 #include "Art/RVFxPool.h"
 #include "CollisionShape.h"
 #include "Combat/RVDamageable.h"
@@ -43,8 +44,6 @@ void ARVProjectile::Init(const FVector& InVelocity, float InDamage, int32 InTeam
 		{
 			// 读不到 spec 就退化成一块纯色方块，投射物本身不能因为美术缺失而消失
 			UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
-			UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-				nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
 			if (Cube)
 			{
 				UStaticMeshComponent* Box = NewObject<UStaticMeshComponent>(this);
@@ -56,13 +55,10 @@ void ARVProjectile::Init(const FVector& InVelocity, float InDamage, int32 InTeam
 				Box->RegisterComponent();
 				Box->SetRelativeScale3D(FVector(0.24f));
 				AddInstanceComponent(Box);
-				if (BaseMat)
+				if (UMaterialInstanceDynamic* MID =
+					RVArtMaterial::MakeShaded(this, FLinearColor(1.0f, 0.72f, 0.20f)))
 				{
-					if (UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(BaseMat, this))
-					{
-						MID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.72f, 0.20f));
-						Box->SetMaterial(0, MID);
-					}
+					Box->SetMaterial(0, MID);
 				}
 			}
 		}

@@ -11,6 +11,7 @@
 #include "Engine/Canvas.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
 #include "RogueVania.h"
 
 namespace
@@ -48,6 +49,40 @@ namespace
 	}
 }
 
+ARVHUD::ARVHUD()
+{
+	bCleanHud = FParse::Param(FCommandLine::Get(), TEXT("rvcleanhud"));
+}
+
+void ARVHUD::DrawVignette(float ScaleX, float ScaleY)
+{
+	// 每级带宽 = 8 个内部像素（4uu/px 下是 32uu），共 5 级。
+	// 宽度取内部像素的整数倍，才不会把像素网格切碎。
+	const int32 Steps = 5;
+	const int32 BandPx = 8;
+
+	for (int32 i = 0; i < Steps; ++i)
+	{
+		// 越靠外越暗：最外一级 0.30，最内一级 0.06
+		const float Alpha = 0.30f - 0.06f * static_cast<float>(i);
+		const FLinearColor Color(0.0f, 0.0f, 0.0f, Alpha);
+		const float Inset = static_cast<float>(i * BandPx);
+		const float W = static_cast<float>(BandPx);
+
+		// 上 / 下：整宽横带
+		DrawRect(Color, 0.0f, Inset * ScaleY, Canvas->SizeX, W * ScaleY);
+		DrawRect(Color, 0.0f, Canvas->SizeY - (Inset + W) * ScaleY, Canvas->SizeX, W * ScaleY);
+		// 左 / 右：只补上下两条横带没盖到的中间段，避免四角叠两次变黑块
+		const float MidY = (Inset + W) * ScaleY;
+		const float MidH = Canvas->SizeY - 2.0f * MidY;
+		if (MidH > 0.0f)
+		{
+			DrawRect(Color, Inset * ScaleX, MidY, W * ScaleX, MidH);
+			DrawRect(Color, Canvas->SizeX - (Inset + W) * ScaleX, MidY, W * ScaleX, MidH);
+		}
+	}
+}
+
 void ARVHUD::DrawHUD()
 {
 	Super::DrawHUD();
@@ -74,7 +109,17 @@ void ARVHUD::DrawHUD()
 		BLEND_Opaque);
 
 	const float ScaleX = static_cast<float>(Canvas->SizeX) / static_cast<float>(Rig->InternalWidth);
+	const float ScaleY = static_cast<float>(Canvas->SizeY) / static_cast<float>(Rig->InternalHeight);
 	const bool bInteger = FMath::Abs(ScaleX - FMath::RoundToFloat(ScaleX)) < 0.001f;
+
+	// 暗角压在画面上、调试文字下面。
+	DrawVignette(ScaleX, ScaleY);
+
+	// -rvcleanhud：截图只要画面本身，调试叠层和飘字全部不画。
+	if (bCleanHud)
+	{
+		return;
+	}
 
 	static bool bLoggedViewport = false;
 	if (!bLoggedViewport)

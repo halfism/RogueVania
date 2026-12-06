@@ -3,6 +3,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Art/RVArtRigComponent.h"
+#include "Art/RVArtMaterial.h"
 #include "Art/RVBlobShadow.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVGameMode.h"
@@ -109,22 +110,15 @@ void ARVEnemy::BeginPlay()
 		Weapon->ComboResetTime = 999.0f;
 	}
 
-	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
-	if (BaseMat)
+	// 回退外观（-rvnoart）：身体走带明暗的材质，眼睛是自发光件必须平涂。
+	if (UMaterialInstanceDynamic* ShadedMID = RVArtMaterial::MakeShaded(this, BaseColor))
 	{
-		BodyMID = UMaterialInstanceDynamic::Create(BaseMat, this);
-		if (BodyMID)
-		{
-			BodyMID->SetVectorParameterValue(TEXT("Tint"), BaseColor);
-			Body->SetMaterial(0, BodyMID);
-		}
-		UMaterialInstanceDynamic* EyeMID = UMaterialInstanceDynamic::Create(BaseMat, this);
-		if (EyeMID)
-		{
-			EyeMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.95f, 0.35f));
-			Eye->SetMaterial(0, EyeMID);
-		}
+		BodyMID = ShadedMID;
+		Body->SetMaterial(0, BodyMID);
+	}
+	if (UMaterialInstanceDynamic* EyeMID = RVArtMaterial::MakeFlat(this, FLinearColor(1.0f, 0.95f, 0.35f)))
+	{
+		Eye->SetMaterial(0, EyeMID);
 	}
 
 	// 美术：部件化方块骨架接管外观。-rvnoart 是回退开关。

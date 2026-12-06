@@ -3,6 +3,7 @@
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/StaticMeshComponent.h"
 #include "Art/RVArtRigComponent.h"
+#include "Art/RVArtMaterial.h"
 #include "Art/RVArtTypes.h"
 #include "Art/RVBlobShadow.h"
 #include "Art/RVFxPool.h"
@@ -381,9 +382,10 @@ void ARVGameMode::SpawnTestBox(const FVector& Center, float SizeUU, const FLinea
 
 void ARVGameMode::BuildSandbox()
 {
-	const FLinearColor GroundColor(0.13f, 0.14f, 0.17f);
-	const FLinearColor StepColor(0.24f, 0.27f, 0.33f);
-	const FLinearColor CeilColor(0.19f, 0.21f, 0.26f);
+	// 颜色按 sRGB 目标反推线性（管线有色调映射压缩，直接写线性会发灰发粉）
+	const FLinearColor GroundColor(0.0273f, 0.0319f, 0.0482f);   // sRGB (46,50,62)
+	const FLinearColor StepColor(0.0612f, 0.0762f, 0.1274f);     // sRGB (70,78,100)
+	const FLinearColor CeilColor(0.0423f, 0.0513f, 0.0844f);     // sRGB (58,64,82)
 
 	// 地面：x -2200..3800，顶面 z=0
 	AddBlock(FVector(800.0f, 0.0f, -50.0f), FVector(6000.0f, 400.0f, 100.0f), GroundColor);
@@ -620,15 +622,8 @@ void ARVGameMode::AddBlock(const FVector& Center, const FVector& Size, const FLi
 	Mesh->SetWorldScale3D(Size / 100.0f);
 	Mesh->SetWorldLocation(Center);
 
-	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
-	if (!BaseMat)
+	if (UMaterialInstanceDynamic* MID = RVArtMaterial::MakeShaded(Actor, Tint))
 	{
-		BaseMat = UMaterial::GetDefaultMaterial(MD_Surface);
-	}
-	if (UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(BaseMat, Actor))
-	{
-		MID->SetVectorParameterValue(TEXT("Tint"), Tint);
 		Mesh->SetMaterial(0, MID);
 	}
 }
@@ -1725,6 +1720,7 @@ void ARVGameMode::RunM4Probe()
 
 		bool bDistinct = bLoaded && Specs.Num() == 3;
 		int32 MaxBoxes = 0;
+		float MinColorDist = 99.0f;
 		if (bDistinct)
 		{
 			for (int32 i = 0; i < Specs.Num(); ++i)
@@ -1749,7 +1745,14 @@ void ARVGameMode::RunM4Probe()
 						bDistinct = false;
 						continue;
 					}
-					const float Dist = FMath::Abs(Ci->R - Cj->R) + FMath::Abs(Ci->G - Cj->G) + FMath::Abs(Ci->B - Cj->B);
+					// 在 sRGB 空间比，不在线性空间比：调色板是按 sRGB 目标写的，
+					// 而且线性 L1 会把「肉眼差得很开」的两色判成接近 ——
+					// 青绿 (28,138,130) 与钢蓝 (64,86,148) 线性只差 0.27，sRGB 差 0.42。
+					const FColor Si = Ci->ToFColor(true);
+					const FColor Sj = Cj->ToFColor(true);
+					const float Dist = (FMath::Abs(Si.R - Sj.R) + FMath::Abs(Si.G - Sj.G)
+						+ FMath::Abs(Si.B - Sj.B)) / 255.0f;
+					MinColorDist = FMath::Min(MinColorDist, Dist);
 					if (Dist < 0.30f)
 					{
 						bDistinct = false;
@@ -1758,11 +1761,11 @@ void ARVGameMode::RunM4Probe()
 			}
 		}
 		Check(bDistinct && MaxBoxes <= 20, TEXT("specs-distinct"),
-			FString::Printf(TEXT("heights=%.0f/%.0f/%.0f maxBoxes=%d"),
+			FString::Printf(TEXT("heights=%.0f/%.0f/%.0f maxBoxes=%d minColorDist(sRGB)=%.2f"),
 				Specs.Num() > 0 ? Specs[0].Height : 0.0f,
 				Specs.Num() > 1 ? Specs[1].Height : 0.0f,
 				Specs.Num() > 2 ? Specs[2].Height : 0.0f,
-				MaxBoxes));
+				MaxBoxes, MinColorDist));
 	}
 
 	// --- 6e. 投掷兵：站定 → 前摇 → 出手生成投射物 → 飞行命中玩家 ---

@@ -1,21 +1,135 @@
 {
-  "name": "weapon_shortsword",
-  "height": 100,
-  "palette": {
-    "steel": [0.82, 0.86, 0.94],
-    "dark":  [0.09, 0.10, 0.14],
-    "trim":  [0.22, 0.28, 0.42],
-    "glow":  [0.15, 0.95, 1.00]
-  },
-  "parts": [
-    { "id": "grip", "parent": "", "pivot": [0, 0, 0], "color": "dark",
-      "boxes": [ { "c": [0, 0, -2], "s": [8, 8, 16] } ] },
-    { "id": "guard", "parent": "grip", "pivot": [0, 0, -12], "color": "trim",
-      "boxes": [ { "c": [0, 0, 0], "s": [26, 10, 6] } ] },
-    { "id": "blade", "parent": "guard", "pivot": [0, 0, -4], "color": "steel",
-      "boxes": [ { "c": [0, 0, -24], "s": [12, 8, 46] } ] },
-    { "id": "edge", "parent": "blade", "pivot": [0, 0, 0], "color": "glow",
-      "boxes": [ { "c": [0, -3, -26], "s": [8, 10, 30] } ] },
-    { "id": "tip", "parent": "blade", "pivot": [0, 0, -48], "color": "steel", "boxes": [] }
-  ]
+	"name": "weapon_shortsword",
+	"height": 100,
+	"palette": {
+		"steel": [
+			0.2874,
+			0.3231,
+			0.4564
+		],
+		"dark": [
+			0.0103,
+			0.0116,
+			0.0212
+		],
+		"trim": [
+			0.0482,
+			0.0887,
+			0.2462
+		],
+		"glow": [
+			0.0612,
+			0.8714,
+			1.0
+		]
+	},
+	"parts": [
+		{
+			"id": "grip",
+			"parent": "",
+			"pivot": [
+				0,
+				0,
+				0
+			],
+			"color": "dark",
+			"boxes": [
+				{
+					"c": [
+						0,
+						0,
+						-2
+					],
+					"s": [
+						8,
+						8,
+						16
+					]
+				}
+			]
+		},
+		{
+			"id": "guard",
+			"parent": "grip",
+			"pivot": [
+				0,
+				0,
+				-12
+			],
+			"color": "trim",
+			"boxes": [
+				{
+					"c": [
+						0,
+						0,
+						0
+					],
+					"s": [
+						26,
+						10,
+						6
+					]
+				}
+			]
+		},
+		{
+			"id": "blade",
+			"parent": "guard",
+			"pivot": [
+				0,
+				0,
+				-4
+			],
+			"color": "steel",
+			"boxes": [
+				{
+					"c": [
+						0,
+						0,
+						-24
+					],
+					"s": [
+						12,
+						8,
+						46
+					]
+				}
+			]
+		},
+		{
+			"id": "edge",
+			"parent": "blade",
+			"pivot": [
+				0,
+				0,
+				0
+			],
+			"color": "glow",
+			"boxes": [
+				{
+					"c": [
+						0,
+						-3,
+						-26
+					],
+					"s": [
+						8,
+						10,
+						30
+					]
+				}
+			]
+		},
+		{
+			"id": "tip",
+			"parent": "blade",
+			"pivot": [
+				0,
+				0,
+				-48
+			],
+			"color": "steel",
+			"boxes": []
+		}
+	]
 }

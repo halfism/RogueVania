@@ -78,6 +78,11 @@ void ARVPixelRig::SetupRig()
 	SF.SetEyeAdaptation(false);
 	SF.SetAtmosphere(false);
 	SF.SetFog(false);
+	// 关掉电影色调曲线：像素画的调色板要「写什么色就是什么色」。
+	// 开着的时候 ACES 的暗部 toe 会把次要通道压成 0（实测线性 0.016 → 输出 0），
+	// 高光段又会把饱和色冲淡（线性 0.80/0.19/0.21 → sRGB 220/128/131 的粉色），
+	// 调色板根本没法按目标色值写。关掉之后输出 = sRGB(线性)，反推是精确的。
+	SF.SetTonemapper(false);
 
 	FPostProcessSettings& PP = Capture->PostProcessSettings;
 	PP.bOverride_BloomIntensity = true;

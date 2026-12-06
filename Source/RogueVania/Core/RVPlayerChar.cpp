@@ -3,6 +3,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Art/RVArtRigComponent.h"
+#include "Art/RVArtMaterial.h"
 #include "Art/RVBlobShadow.h"
 #include "Combat/RVWeaponComponent.h"
 #include "Core/RVGameMode.h"
@@ -87,22 +88,15 @@ void ARVPlayerChar::BeginPlay()
 		Move->SetUpdatedComponent(Capsule);
 	}
 
-	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
-		nullptr, TEXT("/Game/Materials/M_RVFlat.M_RVFlat"));
-
-	if (BaseMat)
+	// 回退外观（-rvnoart）：身体带明暗，面罩是自发光件必须平涂。
+	if (UMaterialInstanceDynamic* Created = RVArtMaterial::MakeShaded(this, FLinearColor(1.0f, 0.42f, 0.12f)))
 	{
-		if (UMaterialInstanceDynamic* Created = UMaterialInstanceDynamic::Create(BaseMat, this))
-		{
-			BodyMID = Created;
-			BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
-			Body->SetMaterial(0, BodyMID);
-		}
-		if (UMaterialInstanceDynamic* VisorMID = UMaterialInstanceDynamic::Create(BaseMat, this))
-		{
-			VisorMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.15f, 0.95f, 1.0f));
-			Visor->SetMaterial(0, VisorMID);
-		}
+		BodyMID = Created;
+		Body->SetMaterial(0, BodyMID);
+	}
+	if (UMaterialInstanceDynamic* VisorMID = RVArtMaterial::MakeFlat(this, FLinearColor(0.15f, 0.95f, 1.0f)))
+	{
+		Visor->SetMaterial(0, VisorMID);
 	}
 
 	Health = MaxHealth;
