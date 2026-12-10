@@ -422,6 +422,17 @@ void ARVEnemy::ReceiveHit(const FRVHitInfo& Info)
 			Move->SetSimulatedExternal(true);
 		}
 		SetLifeSpan(3.0f);
+
+		// 掉落细胞（M5）。就在这里通知：State 已经是 Dead，位置也还没被淡出挪动，
+		// 掉出来的东西才落在尸体脚下。SetLifeSpan 之后 Actor 还在，不需要额外延迟。
+		if (UWorld* World = GetWorld())
+		{
+			if (ARVGameMode* GM = Cast<ARVGameMode>(World->GetAuthGameMode()))
+			{
+				GM->OnEnemyKilled(this);
+			}
+		}
+
 		UE_LOG(LogRV, Verbose, TEXT("[RV] enemy died"));
 	}
 	else

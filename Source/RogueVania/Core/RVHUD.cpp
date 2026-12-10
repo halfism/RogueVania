@@ -10,6 +10,8 @@
 #include "Core/RVPlayerChar.h"
 #include "Core/RVTune.h"
 #include "Core/RVTypes.h"
+#include "Level/RVAltar.h"
+#include "Save/RVProgression.h"
 #include "Engine/Canvas.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Kismet/GameplayStatics.h"
@@ -41,6 +43,12 @@ namespace
 	const FLinearColor ColorSlotActive = Srgb(232, 168, 64);
 	const FLinearColor ColorSlotLocked = Srgb(58, 62, 76);
 	const FLinearColor ColorDigitDim   = Srgb(78, 84, 98);
+	// M5：细胞
+	const FLinearColor ColorCell       = Srgb(108, 255, 197);
+	const FLinearColor ColorCellDim    = Srgb(46, 120, 92);
+	const FLinearColor ColorBank       = Srgb(226, 186, 108);
+	const FLinearColor ColorBankDim    = Srgb(112, 92, 54);
+	const FLinearColor ColorDeath      = Srgb(198, 44, 40);
 
 	FString MoveStateName(ERVMoveState S)
 	{
@@ -272,12 +280,19 @@ void ARVHUD::DrawDamageNumbers(const ARVGameMode* GameMode, const ARVPixelRig* R
 		}
 
 		const float GlyphPx = Number.bCrit ? 2.0f : 1.0f;
-		const FString Text = FString::Printf(TEXT("%d"), FMath::RoundToInt(Number.Value));
+		const FString Text = Number.bPickup
+			? FString::Printf(TEXT("+%d"), FMath::RoundToInt(Number.Value))
+			: FString::Printf(TEXT("%d"), FMath::RoundToInt(Number.Value));
 		const float TW = static_cast<float>(RVGlyphs::Measure(Text)) * GlyphPx;
 		const float TH = static_cast<float>(RVGlyphs::GlyphH) * GlyphPx;
 
 		FLinearColor Color;
-		if (Number.bCrit)
+		if (Number.bPickup)
+		{
+			// 拾取用金色，跟"打到人"的白色/暴击黄区分开：捡到东西必须是好消息的颜色。
+			Color = bDim ? Srgb(112, 84, 34) : Srgb(255, 206, 120);
+		}
+		else if (Number.bCrit)
 		{
 			Color = bDim ? Srgb(120, 96, 40) : Srgb(255, 206, 72);
 		}
@@ -293,6 +308,130 @@ void ARVHUD::DrawDamageNumbers(const ARVGameMode* GameMode, const ARVPixelRig* R
 			GlyphPx,
 			Color);
 	}
+}
+
+void ARVHUD::DrawCellsCounter(const ARVGameMode* GameMode, float Pixel, float InternalW)
+{
+	const URVProgression* Prog = GameMode ? GameMode->GetProgression() : nullptr;
+	if (!Prog)
+	{
+		return;
+	}
+
+	auto Rect = [this, Pixel](const FLinearColor& C, float X, float Y, float W, float H)
+	{
+		DrawRect(C, X * Pixel, Y * Pixel, W * Pixel, H * Pixel);
+	};
+
+	// 右对齐到内部像素宽的边缘：每行总宽随位数变化，所以先量再摆。
+	const float RightX = InternalW - 10.0f;
+
+	auto DrawRow = [&](const FString& Label, int32 Value, float Y,
+		const FLinearColor& IconColor, const FLinearColor& NumColor, const FLinearColor& LabelColor)
+	{
+		const FString Num = FString::FromInt(FMath::Max(0, Value));
+		const float IconW = 6.0f;
+		const float Gap = 3.0f;
+		const float LabelW = static_cast<float>(RVGlyphs::Measure(Label));
+		const float NumW = static_cast<float>(RVGlyphs::Measure(Num));
+		float X = RightX - (IconW + Gap + LabelW + Gap + NumW);
+
+		// 图标：一块 6x6 的实心色块（细胞=青绿 / 存款=金），比画图形更抗糊
+		Rect(IconColor, X, Y + 1.0f, IconW, 6.0f);
+		X += IconW + Gap;
+		RVGlyphs::Draw(this, Label, X, Y, Pixel, 1.0f, LabelColor);
+		X += LabelW + Gap;
+		RVGlyphs::Draw(this, Num, X, Y, Pixel, 1.0f, NumColor);
+	};
+
+	// RUN 在上、BANK 在下：本轮数字变化频繁，放近视线中心那一侧
+	DrawRow(TEXT("RUN"), Prog->GetRunCells(), 10.0f, ColorCell, ColorCell, ColorCellDim);
+	DrawRow(TEXT("BANK"), Prog->GetBankCells(), 20.0f, ColorBank, ColorBank, ColorBankDim);
+}
+
+void ARVHUD::DrawDeathBanner(const ARVGameMode* GameMode, float Pixel, float InternalW, float InternalH)
+{
+	if (!GameMode || !GameMode->IsDeathPending())
+	{
+		return;
+	}
+
+	const float TitleScale = 2.0f;
+	const FString Title = TEXT("YOU DIED");
+	const float TW = static_cast<float>(RVGlyphs::Measure(Title)) * TitleScale;
+	const float TH = static_cast<float>(RVGlyphs::GlyphH) * TitleScale;
+	const float CenterY = InternalH * 0.40f;
+
+	RVGlyphs::Draw(this, Title,
+		FMath::RoundToFloat((InternalW - TW) * 0.5f),
+		FMath::RoundToFloat(CenterY - TH * 0.5f),
+		Pixel, TitleScale, ColorDeath);
+
+	const int32 Lost = GameMode->GetDeathLostCells();
+	if (Lost > 0)
+	{
+		const FString Sub = FString::Printf(TEXT("-%d CELLS"), Lost);
+		const float SW = static_cast<float>(RVGlyphs::Measure(Sub));
+		RVGlyphs::Draw(this, Sub,
+			FMath::RoundToFloat((InternalW - SW) * 0.5f),
+			FMath::RoundToFloat(CenterY + TH * 0.5f + 10.0f),
+			Pixel, 1.0f, ColorCellDim);
+	}
+}
+
+void ARVHUD::DrawInteractPrompt(const ARVGameMode* GameMode, float Pixel, float InternalW, float InternalH)
+{
+	if (!GameMode || GameMode->IsDeathPending())
+	{
+		return;
+	}
+
+	const ARVAltar* Altar = GameMode->GetPromptAltar();
+	if (!Altar)
+	{
+		return;
+	}
+
+	auto Rect = [this, Pixel](const FLinearColor& C, float X, float Y, float W, float H)
+	{
+		DrawRect(C, X * Pixel, Y * Pixel, W * Pixel, H * Pixel);
+	};
+
+	const URVProgression* Prog = GameMode->GetProgression();
+	const int32 Bank = Prog ? Prog->GetBankCells() : 0;
+	const bool bOwned = Altar->IsUnlocked();
+	const int32 Cost = Altar->GetCost();
+
+	FString Text;
+	FLinearColor TextColor = ColorText;
+	if (bOwned)
+	{
+		Text = FString::Printf(TEXT("%s  OWNED"), *Altar->GetLabel());
+		TextColor = ColorSlotActive;
+	}
+	else
+	{
+		Text = FString::Printf(TEXT("%s  %d"), *Altar->GetLabel(), Cost);
+		// 买不起就压暗：不用再画一行 "NEED"，480x270 下多一行字就把画面塞满了
+		TextColor = (Bank >= Cost) ? ColorText : ColorTextDim;
+	}
+
+	const float KeySize = 14.0f;
+	const float Gap = 5.0f;
+	const float TextW = static_cast<float>(RVGlyphs::Measure(Text));
+	const float TotalW = KeySize + Gap + TextW;
+	const float X = FMath::RoundToFloat((InternalW - TotalW) * 0.5f);
+	const float Y = FMath::RoundToFloat(InternalH - 30.0f);
+
+	// 键帽：外框 + 内底 + 居中的 F
+	Rect(ColorFrame, X - 1.0f, Y - 1.0f, KeySize + 2.0f, KeySize + 2.0f);
+	Rect(Srgb(28, 30, 40), X, Y, KeySize, KeySize);
+	RVGlyphs::Draw(this, TEXT("F"),
+		FMath::RoundToFloat(X + (KeySize - 5.0f) * 0.5f),
+		FMath::RoundToFloat(Y + (KeySize - 7.0f) * 0.5f),
+		Pixel, 1.0f, ColorText);
+
+	RVGlyphs::Draw(this, Text, X + KeySize + Gap, Y + 3.0f, Pixel, 1.0f, TextColor);
 }
 
 void ARVHUD::DrawDebugOverlay(float ScaleX, bool bInteger)
@@ -437,6 +576,9 @@ void ARVHUD::DrawHUD()
 
 	DrawEnemyBars(GameMode, Rig, Pixel);
 	DrawDamageNumbers(GameMode, Rig, Pixel);
+	DrawCellsCounter(GameMode, Pixel, static_cast<float>(Rig->InternalWidth));
+	DrawInteractPrompt(GameMode, Pixel, static_cast<float>(Rig->InternalWidth), InternalH);
+	DrawDeathBanner(GameMode, Pixel, static_cast<float>(Rig->InternalWidth), InternalH);
 
 	if (bDebugHud)
 	{

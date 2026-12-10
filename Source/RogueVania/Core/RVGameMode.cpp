@@ -9,6 +9,7 @@
 #include "Art/RVFxPool.h"
 #include "Combat/RVEnemy.h"
 #include "Combat/RVEnemyArchetype.h"
+#include "Combat/RVPickup.h"
 #include "Combat/RVProjectile.h"
 #include "Combat/RVDummy.h"
 #include "Combat/RVWeaponComponent.h"
@@ -26,6 +27,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "Level/RVAltar.h"
 #include "Level/RVLevelBuilder.h"
 #include "Level/RVLevelGenerator.h"
 #include "Level/RVRoomLibrary.h"
@@ -35,6 +37,8 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "RogueVania.h"
+#include "Save/RVProgression.h"
+#include "Save/RVSaveGame.h"
 #include "TimerManager.h"
 #include "UnrealClient.h"
 
@@ -115,6 +119,23 @@ void ARVGameMode::BeginPlay()
 	const bool bM2Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm2probe"));
 	const bool bArmsShots = FParse::Param(FCommandLine::Get(), TEXT("rvarms"));
 	const bool bMenagerie = FParse::Param(FCommandLine::Get(), TEXT("rvmenagerie"));
+	const bool bM5Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm5probe"));
+	bM5Mode = bM5Probe;
+
+	// 经济/存档。探针必须写独立的槽 —— 绝不能让一次验收把玩家真实存档冲掉。
+	// -rvsave=<槽名> 是给手动调试用的第三档。
+	Progression = NewObject<URVProgression>(this);
+	{
+		FString SlotOverride;
+		if (FParse::Value(FCommandLine::Get(), TEXT("rvsave="), SlotOverride))
+		{
+			Progression->Init(SlotOverride);
+		}
+		else
+		{
+			Progression->Init(bM5Probe ? FString(URVSaveGame::ProbeSlot) : FString(URVSaveGame::DefaultSlot));
+		}
+	}
 
 	if (bM0Mode)
 	{
@@ -176,6 +197,16 @@ void ARVGameMode::BeginPlay()
 			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM4Probe, 0.45f, false);
 			GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 1.4f, false);
 			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 2.6f, false);
+		}
+		else if (bM5Probe)
+		{
+			// M5 只在「真实关卡 + 起点房枢纽」上验，所以走和正常游玩同一条构建路径。
+			ShotName = TEXT("M5_Economy");
+			FTimerHandle HProbe;
+			FTimerHandle HQuit;
+			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM5Probe, 0.45f, false);
+			// 探针内部摆好场景后自己安排拍照
+			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.6f, false);
 		}
 		return;
 	}
@@ -281,12 +312,46 @@ void ARVGameMode::Tick(float DeltaSeconds)
 		FxPool->StepFx(DeltaSeconds);
 	}
 
+	// 掉落物：拾取/过期之后真正销毁（拾取那一刻只隐藏，动画收尾由这里做）
+	PrunePickups();
+
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+
+	// 死亡计时。M5 探针手动推进它，不让 Tick 抢着把局重开掉。
+	if (bDeathPending && !bM5Mode)
+	{
+		StepDeathTimer(DeltaSeconds);
+	}
+
+	// 交互提示：站在哪座解锁台前（HUD 画底部那行 "F ..."）。
+	PromptAltar = nullptr;
+	if (Player && !Player->IsDead())
+	{
+		for (ARVAltar* Altar : Altars)
+		{
+			if (IsValid(Altar) && Altar->IsPlayerInRange(Player))
+			{
+				PromptAltar = Altar;
+				break;
+			}
+		}
+	}
+
+	// 通关：活着走到终点房右边缘之外
+	if (!bM5Mode && !bDeathPending && Player && !Player->IsDead() && Layout.Rooms.Num() > 0)
+	{
+		const float RightEdge = static_cast<float>(Layout.Max.X) * RV_CELL_SIZE;
+		if (Player->GetActorLocation().X > RightEdge + 40.0f)
+		{
+			OnLevelCleared();
+		}
+	}
+
 	if (!bCameraFollow || !PixelRig)
 	{
 		return;
 	}
 
-	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
 	if (!Player)
 	{
 		return;
@@ -437,6 +502,7 @@ void ARVGameMode::BuildGeneratedLevel(int32 Seed)
 		return;
 	}
 
+	CurrentSeed = Seed;
 	Layout = RVLevelGenerator::Generate(Seed, 8);
 
 	FString Error;
@@ -447,6 +513,11 @@ void ARVGameMode::BuildGeneratedLevel(int32 Seed)
 
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (LevelBuilder)
+	{
+		LevelBuilder->Destroy();
+		LevelBuilder = nullptr;
+	}
 	LevelBuilder = World->SpawnActor<ARVLevelBuilder>(
 		ARVLevelBuilder::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	if (LevelBuilder)
@@ -456,7 +527,76 @@ void ARVGameMode::BuildGeneratedLevel(int32 Seed)
 
 	SpawnPoint = Layout.PlayerStart;
 
+	// 枢纽台建在起点房，随关卡一起重建（重开一局地图全换，台子也得跟着搬到新起点房）。
+	for (ARVAltar* Altar : Altars)
+	{
+		if (IsValid(Altar))
+		{
+			Altar->Destroy();
+		}
+	}
+	Altars.Reset();
+	PromptAltar = nullptr;
+	SpawnAltars();
+
 	SpawnEnemies(Seed);
+}
+
+void ARVGameMode::SpawnAltars()
+{
+	UWorld* World = GetWorld();
+	if (!World || Layout.Rooms.Num() == 0)
+	{
+		return;
+	}
+
+	const TArray<FRVRoomChunk>& Library = RVRoomLibrary::Chunks();
+	const FRVRoomPlacement& First = Layout.Rooms[0];
+	if (!Library.IsValidIndex(First.ChunkIndex))
+	{
+		return;
+	}
+	const FRVRoomChunk& Chunk = Library[First.ChunkIndex];
+	if (Chunk.Tag != TEXT("start"))
+	{
+		return;
+	}
+
+	// 站立面：第 0 列最下面那格实心格的顶面。
+	int32 FloorY = 1;
+	for (int32 Y = 0; Y < Chunk.Height; ++Y)
+	{
+		if (Chunk.IsSolid(0, Y))
+		{
+			FloorY = Y + 1;
+			break;
+		}
+	}
+
+	// 出生点落在第 2 格，台子从第 5 格起排，玩家一进场往右走两步就看见。
+	const int32 ColumnCells[2] = { 5, 10 };
+	const TArray<FName>& Items = RVUnlock::All();
+
+	for (int32 i = 0; i < 2 && i < Items.Num(); ++i)
+	{
+		const int32 CellX = FMath::Clamp(ColumnCells[i], 1, FMath::Max(1, Chunk.Width - 2));
+		const FVector Location(
+			(First.Origin.X + CellX + 0.5f) * RV_CELL_SIZE,
+			0.0f,
+			(First.Origin.Y + FloorY) * RV_CELL_SIZE);
+
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ARVAltar* Altar = World->SpawnActor<ARVAltar>(
+			ARVAltar::StaticClass(), Location, FRotator::ZeroRotator, Params);
+		if (Altar)
+		{
+			Altar->InitUnlock(Items[i]);
+			Altars.Add(Altar);
+		}
+	}
+
+	UE_LOG(LogRV, Display, TEXT("[RV] spawned %d altars in start room"), Altars.Num());
 }
 
 void ARVGameMode::SpawnEnemies(int32 Seed)
@@ -466,6 +606,16 @@ void ARVGameMode::SpawnEnemies(int32 Seed)
 	{
 		return;
 	}
+
+	// 重开一局时先把上一批清干净，否则数组中会攒下越来越多已销毁的指针。
+	for (ARVEnemy* Enemy : Enemies)
+	{
+		if (IsValid(Enemy))
+		{
+			Enemy->Destroy();
+		}
+	}
+	Enemies.Reset();
 
 	const TArray<FRVRoomChunk>& Library = RVRoomLibrary::Chunks();
 	FRandomStream Rng(Seed * 7919 + 13);
@@ -537,6 +687,253 @@ void ARVGameMode::SpawnEnemies(int32 Seed)
 	UE_LOG(LogRV, Display, TEXT("[RV] spawned %d enemies"), Enemies.Num());
 }
 
+// ---------------------------------------------------------------- M5 经济闭环
+
+ARVPickup* ARVGameMode::SpawnPickup(const FVector& Location, int32 Cells)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ARVPickup* Pickup = World->SpawnActor<ARVPickup>(
+		ARVPickup::StaticClass(), Location, FRotator::ZeroRotator, Params);
+	if (!Pickup)
+	{
+		return nullptr;
+	}
+
+	Pickup->InitCells(Cells);
+	if (ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0)))
+	{
+		Pickup->SetTarget(Player);
+	}
+	Pickups.Add(Pickup);
+	++PickupsSpawned;
+	return Pickup;
+}
+
+void ARVGameMode::OnEnemyKilled(ARVEnemy* Enemy)
+{
+	if (!Enemy)
+	{
+		return;
+	}
+
+	const int32 Drop = Enemy->GetArchetypeData().CellDrop;
+	if (Drop <= 0)
+	{
+		return;
+	}
+
+	// 敌人胶囊半高 80uu，中心减 80 就是脚底；再抬 12uu 免得晶石下半截埋进地板。
+	const FVector Feet = Enemy->GetActorLocation() - FVector(0.0f, 0.0f, 80.0f - 12.0f);
+
+	// 一次掉多个时横向摊开，否则叠成一块看起来只掉了一个。
+	for (int32 i = 0; i < Drop; ++i)
+	{
+		const float Offset = (static_cast<float>(i) - (static_cast<float>(Drop) - 1.0f) * 0.5f) * 34.0f;
+		SpawnPickup(Feet + FVector(Offset, 0.0f, 0.0f), 1);
+	}
+
+	UE_LOG(LogRV, Verbose, TEXT("[RV] enemy dropped %d cells"), Drop);
+}
+
+void ARVGameMode::OnPickupCollected(ARVPickup* Pickup, int32 Cells)
+{
+	if (!Pickup || !Progression)
+	{
+		return;
+	}
+
+	Progression->AddRunCells(Cells);
+	// 金色 +N 飘字：捡东西必须立刻有反馈，否则玩家不知道自己捡到了没有。
+	AddDamageNumber(Pickup->GetActorLocation() + FVector(0.0f, 0.0f, 40.0f),
+		static_cast<float>(Cells), false, true);
+}
+
+int32 ARVGameMode::GetLivePickupCount() const
+{
+	int32 Count = 0;
+	for (const ARVPickup* Pickup : Pickups)
+	{
+		if (IsValid(Pickup) && !Pickup->IsCollected())
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+void ARVGameMode::StepPickups(float Dt)
+{
+	for (ARVPickup* Pickup : Pickups)
+	{
+		if (IsValid(Pickup))
+		{
+			Pickup->StepFixed(Dt);
+		}
+	}
+}
+
+void ARVGameMode::ClearPickups()
+{
+	for (ARVPickup* Pickup : Pickups)
+	{
+		if (IsValid(Pickup))
+		{
+			Pickup->Destroy();
+		}
+	}
+	Pickups.Reset();
+}
+
+void ARVGameMode::PrunePickups()
+{
+	for (int32 i = Pickups.Num() - 1; i >= 0; --i)
+	{
+		ARVPickup* Pickup = Pickups[i];
+		if (!IsValid(Pickup) || Pickup->IsCollected())
+		{
+			// 拾取过的已经被隐藏，这里只负责真正销毁
+			if (IsValid(Pickup))
+			{
+				Pickup->Destroy();
+			}
+			Pickups.RemoveAt(i);
+		}
+	}
+}
+
+void ARVGameMode::OnPlayerDied()
+{
+	if (bDeathPending)
+	{
+		return;
+	}
+
+	bDeathPending = true;
+	DeathTimer = RespawnDelay;
+	DeathLostCells = Progression ? Progression->GetRunCells() : 0;
+
+	// 细胞清零 + 记一次死亡。这一步之后就再也拿不回来了。
+	if (Progression)
+	{
+		Progression->OnDeath();
+	}
+}
+
+void ARVGameMode::StepDeathTimer(float Dt)
+{
+	if (!bDeathPending)
+	{
+		return;
+	}
+	DeathTimer -= Dt;
+	if (DeathTimer <= 0.0f)
+	{
+		DeathTimer = 0.0f;
+		bDeathPending = false;
+		// 死了就重开一局（新地图），不在旧地图上复活 —— 否则"死了还能接着打"就不成立。
+		RestartRun(CurrentSeed + 1);
+	}
+}
+
+void ARVGameMode::RestartRun(int32 NewSeed)
+{
+	ClearPickups();
+	if (FxPool)
+	{
+		FxPool->ClearAll();
+	}
+	for (ARVProjectile* Projectile : Projectiles)
+	{
+		if (IsValid(Projectile))
+		{
+			Projectile->Destroy();
+		}
+	}
+	Projectiles.Reset();
+
+	BuildGeneratedLevel(NewSeed);
+
+	if (ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0)))
+	{
+		Player->ReviveAt(SpawnPoint);
+	}
+
+	// 相机瞬移过去，不然会从死点慢慢飘回来（那一秒全是黑屏）。
+	CamFocus = SpawnPoint + FVector(0.0f, 0.0f, 60.0f);
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(CamFocus);
+	}
+	if (LevelBuilder)
+	{
+		LevelBuilder->UpdateParallax(CamFocus.X);
+	}
+
+	UE_LOG(LogRV, Display, TEXT("[RV] run restarted seed=%d"), NewSeed);
+}
+
+void ARVGameMode::OnLevelCleared()
+{
+	if (!Progression)
+	{
+		return;
+	}
+
+	// 通关 = 活着把本轮细胞带回枢纽：这一刻才允许进存档。
+	const int32 Banked = Progression->Deposit();
+	const int32 NextSeed = CurrentSeed + 1;
+	UE_LOG(LogRV, Display, TEXT("[RV] level cleared, banked %d cells, bank=%d"),
+		Banked, Progression->GetBankCells());
+	RestartRun(NextSeed);
+}
+
+void ARVGameMode::TryInteract()
+{
+	if (bDeathPending || !Progression)
+	{
+		return;
+	}
+
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || Player->IsDead())
+	{
+		return;
+	}
+
+	// 最近的台子优先：两座台子放得近时，站在中间按 F 应该买脚下的那座。
+	ARVAltar* Best = nullptr;
+	float BestDist = TNumericLimits<float>::Max();
+	for (ARVAltar* Altar : Altars)
+	{
+		if (!IsValid(Altar) || !Altar->IsPlayerInRange(Player))
+		{
+			continue;
+		}
+		const float Dist = FVector::Dist2D(Altar->GetActorLocation(), Player->GetActorLocation());
+		if (Dist < BestDist)
+		{
+			BestDist = Dist;
+			Best = Altar;
+		}
+	}
+
+	if (!Best)
+	{
+		return;
+	}
+
+	const bool bBought = Best->Interact(Progression, Player);
+	UE_LOG(LogRV, Display, TEXT("[RV] interact %s bought=%d (%s)"),
+		*Best->GetUnlockId().ToString(), bBought ? 1 : 0, *Progression->GetLastFailReason());
+}
+
 ARVProjectile* ARVGameMode::SpawnProjectile(const FVector& Start, const FVector& Velocity, float Damage,
 	int32 Team, const FString& SpecName)
 {
@@ -600,13 +997,14 @@ void ARVGameMode::TriggerHitStop(float Duration, float Scale){
 	UGameplayStatics::SetGlobalTimeDilation(this, FMath::Clamp(Scale, 0.01f, 1.0f));
 }
 
-void ARVGameMode::AddDamageNumber(const FVector& World, float Value, bool bCrit)
+void ARVGameMode::AddDamageNumber(const FVector& World, float Value, bool bCrit, bool bPickup)
 {
 	FRVDamageNumber Number;
 	Number.World = World;
 	Number.Value = Value;
 	Number.Age = 0.0f;
 	Number.bCrit = bCrit;
+	Number.bPickup = bPickup;
 	DamageNumbers.Add(Number);
 }
 
@@ -710,13 +1108,20 @@ void ARVGameMode::RunProbe()
 			TEXT("100uu-shows-25px"), FString::Printf(TEXT("%dx%d"), Green.Width(), Green.Height()));
 	}
 
-	// --- 字形表：HUD 全部文字都走它，缺一个字符就等于某个数字画不出来 ---
+	// --- 字形表：HUD 全部文字都走它，缺一个字符就等于某个数字/提示画不出来 ---
 	{
-		const FString Required = TEXT("0123456789+-/!%x");
+		// M5 起 HUD 要成句（YOU DIED / CELLS / 解锁台提示），所以字母表也在检查范围内
+		const FString Required = TEXT("0123456789+-/!%x.:? ABCDEFGHIJKLMNOPQRSTUVWXYZ");
 		int32 Missing = 0;
 		bool bInside = true;
 		for (int32 i = 0; i < Required.Len(); ++i)
 		{
+			// 空格的字形本来就是全 0，不能拿"点亮数为 0"当成缺失
+			if (Required[i] == TEXT(' '))
+			{
+				continue;
+			}
+
 			const uint8* Rows = RVGlyphs::Get(Required[i]);
 			if (!Rows)
 			{
@@ -2030,6 +2435,294 @@ void ARVGameMode::RunM4Probe()
 	else
 	{
 		UE_LOG(LogRV, Error, TEXT("RVPROBE_M4_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
+	}
+}
+
+// ---------------------------------------------------------------- M5 探针
+
+void ARVGameMode::RunM5Probe()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move || !Player->Weapon || !Progression || Enemies.Num() < 1 || Altars.Num() < 2)
+	{
+		ProbeFail = 1;
+		ProbeSummary = TEXT("M5 probe FAIL missing actor");
+		UE_LOG(LogRV, Error, TEXT("[RVPROBE_M5] FAIL missing actor (enemies=%d altars=%d prog=%d)"),
+			Enemies.Num(), Altars.Num(), Progression ? 1 : 0);
+		return;
+	}
+
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVPROBE_M5] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVPROBE_M5] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	URVMovementComponent* PM = Player->Move;
+	const float Dt = 1.0f / 120.0f;
+
+	Player->bSimulatedInput = true;
+	PM->SetSimulatedExternal(true);
+	Player->Weapon->SetSimulatedExternal(true);
+	for (ARVEnemy* Enemy : Enemies)
+	{
+		Enemy->SetSimulated(true);
+	}
+	bHitStopEnabled = false;
+	bFxPaused = true;
+
+	auto StepPickupsN = [this, Dt](int32 Count)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			StepPickups(Dt);
+		}
+	};
+
+	// --- 1. 存档槽隔离：探针绝不能碰到玩家真实存档 ---
+	Check(Progression->GetSlotName() == FString(URVSaveGame::ProbeSlot), TEXT("save-slot-isolated"),
+		FString::Printf(TEXT("slot='%s'"), *Progression->GetSlotName()));
+
+	// --- 2. 存读档往返：写进去的数，另一个实例读出来必须一模一样 ---
+	Progression->ResetStorage();
+	Progression->AddRunCells(123);
+	const int32 Banked = Progression->Deposit();
+	int32 ReloadedBank = -1;
+	{
+		URVProgression* Reload = NewObject<URVProgression>(this);
+		Reload->Init(URVSaveGame::ProbeSlot);
+		ReloadedBank = Reload->GetBankCells();
+	}
+	Check(Banked == 123 && ReloadedBank == 123, TEXT("save-roundtrip"),
+		FString::Printf(TEXT("deposited=%d reloaded=%d"), Banked, ReloadedBank));
+
+	// --- 3. 起点房（枢纽）两座解锁台 ---
+	Check(Altars.Num() == 2
+			&& Altars[0]->GetUnlockId() == RVUnlock::DoubleJump()
+			&& Altars[1]->GetUnlockId() == RVUnlock::MaxHealth(),
+		TEXT("altars-in-start-room"),
+		FString::Printf(TEXT("%d altars: %s / %s"), Altars.Num(),
+			Altars.Num() > 0 ? *Altars[0]->GetUnlockId().ToString() : TEXT("-"),
+			Altars.Num() > 1 ? *Altars[1]->GetUnlockId().ToString() : TEXT("-")));
+
+	// --- 4. 敌人死亡掉细胞（数量按兵种表） ---
+	ARVEnemy* E0 = Enemies[0];
+	const int32 SpawnBefore = PickupsSpawned;
+	{
+		FRVHitInfo Kill;
+		Kill.Damage = 9999.0f;
+		Kill.Knockback = 0.0f;
+		Kill.Dir = 1;
+		Kill.SourceLocation = E0->GetActorLocation() + FVector(60.0f, 0.0f, 0.0f);
+		E0->ReceiveHit(Kill);
+	}
+	const int32 Dropped = PickupsSpawned - SpawnBefore;
+	Check(Dropped == E0->GetArchetypeData().CellDrop && GetLivePickupCount() == Dropped,
+		TEXT("enemy-drops-cells"),
+		FString::Printf(TEXT("archetype=%s drop=%d spawned=%d live=%d"),
+			E0->GetArchetypeData().DisplayName, E0->GetArchetypeData().CellDrop,
+			Dropped, GetLivePickupCount()));
+
+	// --- 5. 磁吸：站在磁吸圈里，细胞必须朝玩家靠 ---
+	ARVPickup* Pick = nullptr;
+	for (const TObjectPtr<ARVPickup>& Candidate : Pickups)
+	{
+		if (IsValid(Candidate) && !Candidate->IsCollected())
+		{
+			Pick = Candidate;
+			break;
+		}
+	}
+
+	if (!Pick)
+	{
+		Check(false, TEXT("pickup-magnet-moves"), TEXT("no live pickup"));
+	}
+	else
+	{
+		const FVector PickLoc = Pick->GetActorLocation();
+		PM->ResetState(PickLoc + FVector(200.0f, 0.0f, 40.0f));
+		const float D0 = Pick->GetDistanceToTarget();
+
+		// 只推 0.1s：磁吸全程 0.33s 就飞完了，推太远会直接吸到身上，
+		// 那样「还在朝我靠近」这个中间状态就没得验了。
+		StepPickupsN(12);
+		const float D1 = Pick->GetDistanceToTarget();
+		Check(D1 < D0 - 40.0f && !Pick->IsCollected(), TEXT("pickup-magnet-moves"),
+			FString::Printf(TEXT("dist %.1f -> %.1f (magnet=%d collected=%d)"),
+				D0, D1, Pick->IsMagnetized() ? 1 : 0, Pick->IsCollected() ? 1 : 0));
+
+		// --- 6. 吸到身上：计数必须入账 ---
+		// 先清零再推进，否则"收集发生在清账之前"会让 runCells 读成 0（踩过一次）。
+		Progression->ResetStorage();
+		StepPickupsN(180);
+		Check(Pick->IsCollected() && Progression->GetRunCells() == Pick->GetCellValue(),
+			TEXT("pickup-collects"),
+			FString::Printf(TEXT("collected=%d runCells=%d value=%d"),
+				Pick->IsCollected() ? 1 : 0, Progression->GetRunCells(), Pick->GetCellValue()));
+	}
+
+	// --- 7. 站到二段跳台前：交互范围必须命中 ---
+	ARVAltar* DjAltar = Altars[0];
+	PM->ResetState(DjAltar->GetActorLocation() + FVector(0.0f, 0.0f, 100.0f));
+	Check(DjAltar->IsPlayerInRange(Player), TEXT("altar-interact-range"),
+		FString::Printf(TEXT("dist=%.1f radius=%.0f"),
+			FVector::Dist2D(DjAltar->GetActorLocation(), Player->GetActorLocation()),
+			ARVAltar::InteractRadius));
+
+	// --- 8. 细胞不足：买不动，且状态一个字都不改 ---
+	Progression->ResetStorage();
+	const bool bBoughtPoor = DjAltar->Interact(Progression, Player);
+	Check(!bBoughtPoor && !Progression->IsUnlocked(RVUnlock::DoubleJump())
+			&& Progression->GetBankCells() == 0,
+		TEXT("unlock-needs-cells"),
+		FString::Printf(TEXT("bought=%d bank=%d reason='%s'"),
+			bBoughtPoor ? 1 : 0, Progression->GetBankCells(), *Progression->GetLastFailReason()));
+
+	// --- 9. 细胞够：扣费 + 立刻生效（存档 100 -> 花 40 -> 剩 60） ---
+	{
+		URVSaveGame* Save = Progression->GetSave();
+		Save->BankCells = 100;
+		Progression->Save();
+	}
+	const bool bBought = DjAltar->Interact(Progression, Player);
+	Check(bBought && Progression->GetBankCells() == 60
+			&& Progression->IsUnlocked(RVUnlock::DoubleJump()) && PM->IsAirJumpEnabled(),
+		TEXT("unlock-spends-applies"),
+		FString::Printf(TEXT("bought=%d bank=%d airJump=%d"),
+			bBought ? 1 : 0, Progression->GetBankCells(), PM->IsAirJumpEnabled() ? 1 : 0));
+
+	// --- 10. 解锁入档：新实例读回来仍然是已解锁 ---
+	{
+		URVProgression* Reload = NewObject<URVProgression>(this);
+		Reload->Init(URVSaveGame::ProbeSlot);
+		Check(Reload->IsUnlocked(RVUnlock::DoubleJump()) && Reload->GetBankCells() == 60,
+			TEXT("unlock-persists"),
+			FString::Printf(TEXT("unlocked=%d bank=%d"),
+				Reload->IsUnlocked(RVUnlock::DoubleJump()) ? 1 : 0, Reload->GetBankCells()));
+	}
+
+	// --- 11. 二段跳真的更高：单跳基线约 172.8uu，空跳后应再多出一个跳跃的高度 ---
+	auto JumpHeight = [&](bool bDouble) -> float
+	{
+		PM->SetAirJumpEnabled(bDouble);
+		PM->ResetState(Player->GetRespawnPoint());
+		const float Z0 = Player->GetActorLocation().Z;
+
+		FRVInputState Jump;
+		Jump.bJumpHeld = true;
+		Jump.bJumpPressed = true;
+		PM->SimulateSteps(1, Dt, Jump);
+
+		float Peak = Z0;
+		for (int32 i = 0; i < 100; ++i)
+		{
+			if (bDouble && i == 20)
+			{
+				// 在上升中段补一脚：这正是玩家实际操作二段跳的时机
+				PM->SimulateSteps(1, Dt, Jump);
+			}
+			else
+			{
+				PM->StepFixed(Dt);
+			}
+			Peak = FMath::Max(Peak, Player->GetActorLocation().Z);
+		}
+		return Peak - Z0;
+	};
+
+	const float HSingle = JumpHeight(false);
+	const float HDouble = JumpHeight(true);
+	PM->SetAirJumpEnabled(true);
+	Check(HSingle > 150.0f && HSingle < 200.0f && HDouble > HSingle + 60.0f,
+		TEXT("double-jump-extra-height"),
+		FString::Printf(TEXT("single=%.1f double=%.1f"), HSingle, HDouble));
+
+	// --- 12. 死亡：本轮细胞清零，存款一分不动，计一次死亡 ---
+	Progression->ResetStorage();
+	Progression->AddRunCells(10);
+	const int32 BankBefore = Progression->GetBankCells();
+	const int32 RunsBefore = Progression->GetRunsPlayed();
+	Player->Die();
+	Check(Progression->GetRunCells() == 0 && Progression->GetBankCells() == BankBefore
+			&& bDeathPending && Progression->GetRunsPlayed() == RunsBefore + 1,
+		TEXT("death-clears-run"),
+		FString::Printf(TEXT("run=%d bank=%d->%d runs=%d->%d pending=%d"),
+			Progression->GetRunCells(), BankBefore, Progression->GetBankCells(),
+			RunsBefore, Progression->GetRunsPlayed(), bDeathPending ? 1 : 0));
+
+	// --- 13. 死亡后重开：换种子、玩家满血回起点 ---
+	const int32 SeedBefore = CurrentSeed;
+	StepDeathTimer(RespawnDelay + 0.1f);
+	const bool bBackAtStart =
+		FMath::Abs(Player->GetActorLocation().X - SpawnPoint.X) < 60.0f
+		&& FMath::Abs(Player->GetActorLocation().Z - SpawnPoint.Z) < 60.0f;
+	Check(!bDeathPending && CurrentSeed == SeedBefore + 1 && !Player->IsDead()
+			&& Player->GetHealth() >= Player->GetMaxHealth() - 0.01f && bBackAtStart,
+		TEXT("death-restarts-run"),
+		FString::Printf(TEXT("seed %d->%d dead=%d hp=%.0f/%.0f atStart=%d"),
+			SeedBefore, CurrentSeed, Player->IsDead() ? 1 : 0,
+			Player->GetHealth(), Player->GetMaxHealth(), bBackAtStart ? 1 : 0));
+
+	// ---- 摆场景拍照：站在解锁台左边、地上散几个细胞、HUD 显示 RUN/BANK ----
+	if (Altars.Num() > 1 && Progression->GetSave())
+	{
+		// 先把存档清干净再摆：前面几步为了验"细胞不足"把解锁项都抹过，
+		// 不清的话会带着上一次的状态进画面。
+		Progression->ResetStorage();
+		Progression->GetSave()->BankCells = 100;
+		Progression->Save();
+
+		ARVAltar* FrontAltar = Altars[0];   // 二段跳：留作"未购买"的暗台
+		ARVAltar* BackAltar = Altars[1];    // 最大生命：买下来当"已购买"的亮台
+		const FVector AltarLoc = FrontAltar->GetActorLocation();
+
+		// 站在台前 100uu（交互半径 130 以内）—— 截图里必须能看到底部那行 F 提示
+		PM->ResetState(AltarLoc + FVector(-100.0f, 0.0f, 100.0f));
+		PM->SetFacing(1);
+
+		BackAltar->Interact(Progression, Player);
+
+		// 两个细胞停在磁吸半路：截图能读出"正在朝玩家飞"
+		SpawnPickup(AltarLoc + FVector(-170.0f, 0.0f, 60.0f), 1);
+		SpawnPickup(AltarLoc + FVector(120.0f, 0.0f, 55.0f), 1);
+		StepPickupsN(18);
+
+		Progression->AddRunCells(13);
+
+		// 机位钉在两座台中间：玩家站在前一座台前（底部提示可见），
+		// 后一座台已经买下（亮）—— 一张图里同时交代"可买/已买"两种状态。
+		bCameraFollow = false;
+		const FVector MidPoint = (AltarLoc + BackAltar->GetActorLocation()) * 0.5f;
+		CamFocus = MidPoint + FVector(0.0f, 0.0f, 60.0f);
+		if (PixelRig)
+		{
+			PixelRig->SetFocusPoint(CamFocus);
+		}
+	}
+
+	FTimerHandle HShot;
+	GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 0.45f, false);
+
+	ProbeSummary = FString::Printf(TEXT("M5 probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	if (ProbeFail == 0)
+	{
+		UE_LOG(LogRV, Display, TEXT("RVPROBE_M5_OK pass=%d"), ProbePass);
+	}
+	else
+	{
+		UE_LOG(LogRV, Error, TEXT("RVPROBE_M5_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
 	}
 }
 

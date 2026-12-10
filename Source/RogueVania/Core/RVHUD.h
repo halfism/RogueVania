@@ -54,6 +54,20 @@ private:
 	/** 点阵伤害飘字。颜色只分"亮 / 暗"两档，像素统计才不会出现中间灰阶。 */
 	void DrawDamageNumbers(const ARVGameMode* GameMode, const ARVPixelRig* Rig, float Pixel);
 
+	/**
+	 * 右上角细胞计数。
+	 *
+	 * 两行：RUN（本轮，丢了就没了）/ BANK（已存进枢纽，可花）。
+	 * 玩家必须能随时看清这两个数的差别 —— 这是整个 roguelite 的压力来源。
+	 */
+	void DrawCellsCounter(const ARVGameMode* GameMode, float Pixel, float InternalW);
+
+	/** 死亡横幅：YOU DIED + 本轮丢了多少。 */
+	void DrawDeathBanner(const ARVGameMode* GameMode, float Pixel, float InternalW, float InternalH);
+
+	/** 站在解锁台前的底部提示：F 键 + 名称 + 价格 / 已拥有 / 还差多少。 */
+	void DrawInteractPrompt(const ARVGameMode* GameMode, float Pixel, float InternalW, float InternalH);
+
 	/** -rvdebug：旧的调试叠层。 */
 	void DrawDebugOverlay(float ScaleX, bool bInteger);
 

@@ -29,6 +29,7 @@ namespace
 		A.Attack.Knockback = 240.0f;
 		A.Attack.AdvanceSpeed = 0.0f;
 		A.Attack.HitStop = 0.07f;
+		A.CellDrop = 1;
 		return A;
 	}
 
@@ -64,6 +65,7 @@ namespace
 		A.ProjectileSpeed = 900.0f;
 		A.ProjectileDamage = 9.0f;
 		A.ProjectileSpec = TEXT("proj_rock");
+		A.CellDrop = 2;
 		return A;
 	}
 
@@ -94,6 +96,7 @@ namespace
 		A.Attack.Knockback = 300.0f;
 		A.Attack.AdvanceSpeed = 0.0f;
 		A.Attack.HitStop = 0.09f;
+		A.CellDrop = 3;
 		return A;
 	}
 

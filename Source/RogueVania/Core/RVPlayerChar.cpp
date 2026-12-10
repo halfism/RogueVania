@@ -181,14 +181,96 @@ void ARVPlayerChar::ReceiveHit(const FRVHitInfo& Info)
 
 	if (Health <= 0.0f)
 	{
-		// M4 的占位死亡：满血送回出生点。真正的死亡/重开流程留到 M5。
-		UE_LOG(LogRV, Warning, TEXT("[RV] player died, respawning"));
-		ResetHealth();
-		if (Move)
+		Die();
+	}
+}
+
+void ARVPlayerChar::Die()
+{
+	if (bDead)
+	{
+		return;
+	}
+
+	bDead = true;
+	Health = 0.0f;
+
+	// 停移动：组件 Tick 关掉，StepFixed 就不再跑（速度也归零，免得尸体还在滑）。
+	if (Move)
+	{
+		Move->SetInput(FRVInputState());
+		Move->SetComponentTickEnabled(false);
+		Move->ResetState(GetActorLocation());
+	}
+	if (Weapon)
+	{
+		Weapon->ResetWeapon();
+	}
+	if (ArtRig)
+	{
+		ArtRig->SetDead(true);
+		ArtRig->SetFlash(0.0f);
+	}
+	if (BodyMID)
+	{
+		// 尸体用暗一档的红，别再用受伤闪白的白 —— 白尸会像"没死"
+		BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(0.22f, 0.05f, 0.05f));
+	}
+
+	// 尘土：倒地那一下要有重量感（走特效池，不额外开 actor）
+	if (UWorld* World = GetWorld())
+	{
+		RVFx::Dust(World, GetActorLocation() - FVector(0.0f, 0.0f, GetHalfHeight()), 6, 1.2f);
+	}
+
+	UE_LOG(LogRV, Warning, TEXT("[RV] player died at (%.0f, %.0f)"),
+		GetActorLocation().X, GetActorLocation().Z);
+
+	if (UWorld* World = GetWorld())
+	{
+		if (ARVGameMode* GM = Cast<ARVGameMode>(World->GetAuthGameMode()))
 		{
-			Move->ResetState(RespawnPoint);
+			GM->OnPlayerDied();
 		}
 	}
+}
+
+void ARVPlayerChar::ReviveAt(const FVector& Location)
+{
+	bDead = false;
+	Health = MaxHealth;
+	InvulnTimer = 0.0f;
+	FlashTimer = 0.0f;
+	RespawnPoint = Location;
+
+	if (Move)
+	{
+		Move->SetComponentTickEnabled(true);
+		Move->SetInput(FRVInputState());
+		Move->ResetState(Location);
+	}
+	if (ArtRig)
+	{
+		ArtRig->SetDead(false);
+		ArtRig->SetFlash(0.0f);
+	}
+	if (BodyMID)
+	{
+		BodyMID->SetVectorParameterValue(TEXT("Tint"), FLinearColor(1.0f, 0.42f, 0.12f));
+	}
+
+	UE_LOG(LogRV, Display, TEXT("[RV] player revived at (%.0f, %.0f) hp=%.0f"),
+		Location.X, Location.Z, Health);
+}
+
+void ARVPlayerChar::AddMaxHealth(float Delta)
+{
+	if (Delta == 0.0f)
+	{
+		return;
+	}
+	MaxHealth = FMath::Max(1.0f, MaxHealth + Delta);
+	Health = MaxHealth;
 }
 
 float ARVPlayerChar::GetHalfHeight() const
@@ -202,6 +284,13 @@ void ARVPlayerChar::Tick(float DeltaSeconds)
 
 	StepTimers(DeltaSeconds);
 	AnimateArt(DeltaSeconds);
+
+	// 死了就不再跑表现层与输入：尸体不该冒尘土，也不该还能按 A/D 拖着自己走
+	if (bDead)
+	{
+		return;
+	}
+
 	TickFx(DeltaSeconds);
 
 	if (bSimulatedInput)
@@ -302,6 +391,17 @@ void ARVPlayerChar::PollInput(float DeltaSeconds)
 		Weapon->QueueAttack();
 	}
 	bPrevAttack = bAttack;
+
+	// 交互：F。M5 只有解锁台用它；以后宝箱/商店/门锁复用同一条入口。
+	const bool bInteract = PC->IsInputKeyDown(EKeys::F);
+	if (bInteract && !bPrevInteract)
+	{
+		if (ARVGameMode* GM = Cast<ARVGameMode>(GetWorld() ? GetWorld()->GetAuthGameMode() : nullptr))
+		{
+			GM->TryInteract();
+		}
+	}
+	bPrevInteract = bInteract;
 
 	Move->SetInput(In);
 }

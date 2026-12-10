@@ -26,6 +26,9 @@ $buildArgs = @(
     "-MaxParallelActions=$ParallelActions"
 )
 
+$scriptStart = Get-Date
+$dllPath = 'G:\Epic\UnrealProjects\RogueVania\Binaries\Win64\UnrealEditor-RogueVania.dll'
+
 for ($round = 1; $round -le $MaxRounds; $round++) {
     $out = & $buildBat @buildArgs 2>&1 | Out-String
 
@@ -44,6 +47,17 @@ for ($round = 1; $round -le $MaxRounds; $round++) {
         }
     }
     $cmds = $cmds | Select-Object -Unique
+
+    # 已知噪声：cl/link 全部手动跑成功后，最后只剩 WriteMetadata（写 .target 元数据）
+    # 也走 UBA 而 exit 5。它不影响产物 —— 只要 DLL 是这轮新链出来的、且没有任何
+    # 编译/链接错误，就按成功处理（.target 本身是上一版，引擎能读，不用重建）。
+    if ($out -match 'WriteMetadata' -and $out -notmatch 'error C\d|LNK\d{4}') {
+        $dllTime = if (Test-Path $dllPath) { (Get-Item $dllPath).LastWriteTime } else { [datetime]::MinValue }
+        if ($dllTime -gt $scriptStart) {
+            "BUILD_OK_METADATA_NOISE round=$round dll=$dllTime"
+            exit 0
+        }
+    }
 
     if ($cmds.Count -eq 0) {
         "BUILD_FAILED_NO_RETRY round=$round"

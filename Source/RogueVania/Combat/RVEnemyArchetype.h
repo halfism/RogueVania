@@ -46,6 +46,12 @@ struct FRVEnemyArchetype
 	float ProjectileSpeed = 900.0f;
 	float ProjectileDamage = 8.0f;
 	const TCHAR* ProjectileSpec = nullptr;
+
+	/**
+	 * 死亡掉几个细胞（M5）。
+	 * 越难打掉得越多：盾兵正面免伤、要绕后，所以 3；冲锋兵贴脸就能砍死，1。
+	 */
+	int32 CellDrop = 1;
 };
 
 namespace RVEnemyArchetypes

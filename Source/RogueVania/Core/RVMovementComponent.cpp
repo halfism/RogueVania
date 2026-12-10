@@ -100,6 +100,7 @@ void URVMovementComponent::ResetState(const FVector& WorldLocation)
 	bRolling = false;
 	bRollQueued = false;
 	bJumpCutApplied = false;
+	AirJumpsUsed = 0;
 	Accumulator = 0.0f;
 	Input = FRVInputState();
 	UpdateGround();
@@ -132,6 +133,7 @@ void URVMovementComponent::StepFixed(float Dt)
 	{
 		CoyoteTimer = RVTune::Coyote();
 		bJumpCutApplied = false;
+		AirJumpsUsed = 0;
 	}
 	else
 	{
@@ -192,14 +194,28 @@ void URVMovementComponent::StepFixed(float Dt)
 	}
 
 	// ---------- 跳跃 ----------
-	if (JumpBufferTimer > 0.0f && (bOnGround || CoyoteTimer > 0.0f))
+	// 地面跳（含 coyote）与空中跳共用这一段收敛逻辑，只是"哪一步允许"不同。
+	// 地面跳这一支必须与 M1 逐位一致（回归断言依赖它：翻滚中也能起跳并取消翻滚），
+	// 所以 !bRolling 只加在空跳那一支上。
+	if (JumpBufferTimer > 0.0f)
 	{
-		Velocity.Z = RVTune::JumpVel();
-		bOnGround = false;
-		bJumpCutApplied = false;
-		JumpBufferTimer = 0.0f;
-		CoyoteTimer = 0.0f;
-		bRolling = false;
+		const bool bGroundJump = (bOnGround || CoyoteTimer > 0.0f);
+		const bool bAirJump = !bGroundJump && !bRolling
+			&& bAirJumpEnabled && AirJumpsUsed < MaxAirJumps;
+
+		if (bGroundJump || bAirJump)
+		{
+			if (bAirJump)
+			{
+				++AirJumpsUsed;
+			}
+			Velocity.Z = RVTune::JumpVel();
+			bOnGround = false;
+			bJumpCutApplied = false;
+			JumpBufferTimer = 0.0f;
+			CoyoteTimer = 0.0f;
+			bRolling = false;
+		}
 	}
 
 	// 可变跳跃高度：松键时砍掉一部分上升速度，只砍一次。

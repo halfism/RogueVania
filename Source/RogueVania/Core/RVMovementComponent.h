@@ -53,6 +53,15 @@ public:
 	float GetCoyoteTimer() const { return CoyoteTimer; }
 	float GetJumpBufferTimer() const { return JumpBufferTimer; }
 
+	// ---- 二段跳（M5 解锁项）----
+	/** 解锁后置 true。未解锁时跳跃行为与 M1 完全一致（连一个额外分支都不走）。 */
+	void SetAirJumpEnabled(bool bIn) { bAirJumpEnabled = bIn; }
+	bool IsAirJumpEnabled() const { return bAirJumpEnabled; }
+	/** 本次滞空已经用掉几次空中跳（落地清零）。探针用来验"只能二段，不能三段"。 */
+	int32 GetAirJumpsUsed() const { return AirJumpsUsed; }
+	/** 空跳上限：首版只有 1（= 二段跳）。 */
+	int32 MaxAirJumps = 1;
+
 	/** 胶囊尺寸（与 ARVPlayerChar 的 capsule 保持一致）。 */
 	UPROPERTY(EditAnywhere, Category = "RV")
 	float CapsuleRadius = 28.0f;
@@ -81,6 +90,9 @@ private:
 	bool bJumpCutApplied = false;
 	bool bRollQueued = false;
 	bool bSimulatedExternal = false;
+	bool bAirJumpEnabled = false;
+
+	int32 AirJumpsUsed = 0;
 
 	int32 Facing = 1;
 	float CoyoteTimer = 0.0f;

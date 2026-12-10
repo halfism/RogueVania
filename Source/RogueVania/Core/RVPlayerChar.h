@@ -27,7 +27,7 @@ public:
 	// IRVDamageable
 	virtual void ReceiveHit(const FRVHitInfo& Info) override;
 	virtual int32 GetTeam() const override { return 1; }
-	virtual bool IsAlive() const override { return Health > 0.0f; }
+	virtual bool IsAlive() const override { return !bDead && Health > 0.0f; }
 
 	float GetHealth() const { return Health; }
 	float GetMaxHealth() const { return MaxHealth; }
@@ -36,6 +36,17 @@ public:
 	FVector GetRespawnPoint() const { return RespawnPoint; }
 	void SetRespawnPoint(const FVector& In) { RespawnPoint = In; }
 	void ResetHealth();
+
+	// ---- 死亡流程（M5）----
+	/** 死亡中：停止移动与输入，等着 GameMode 把自己送回起点。 */
+	bool IsDead() const { return bDead; }
+	/** 真正进入死亡态（由 ReceiveHit 在血量归零时调用，探针也可直接调）。 */
+	void Die();
+	/** 在指定位置复活：满血、清无敌计时、恢复移动与输入。 */
+	void ReviveAt(const FVector& Location);
+
+	/** 解锁"最大生命 +25"时调用：上限与当前血量一起加，并补满。 */
+	void AddMaxHealth(float Delta);
 
 	UPROPERTY(VisibleAnywhere, Category = "RV")
 	TObjectPtr<UCapsuleComponent> Capsule;
@@ -102,6 +113,7 @@ private:
 	float FlashTimer = 0.0f;
 	float AnimTime = 0.0f;
 	FVector RespawnPoint = FVector::ZeroVector;
+	bool bDead = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<class UMaterialInstanceDynamic> BodyMID;
@@ -109,6 +121,7 @@ private:
 	bool bPrevJump = false;
 	bool bPrevRoll = false;
 	bool bPrevAttack = false;
+	bool bPrevInteract = false;
 	int32 PanelLastDir = 0;
 	float PanelDelay = 0.0f;
 	float PanelRepeat = 0.0f;

@@ -50,11 +50,18 @@ struct FRVHitInfo
 	bool bCrit = false;
 };
 
-/** 飘字。M2 只用它做受击反馈。 */
+/** 飘字。M2 用它做受击反馈，M5 起也承担"捡到细胞 +N"和"解锁成功"的提示。 */
 struct FRVDamageNumber
 {
 	FVector World = FVector::ZeroVector;
 	float Value = 0.0f;
 	float Age = 0.0f;
 	bool bCrit = false;
+
+	/**
+	 * 拾取/解锁类飘字：金色，且固定 0.5s 就消失。
+	 * 不新开一个结构，是因为 HUD 的飘字池已经按"位置 + 数值 + 年龄"统一管理，
+	 * 加一个 bool 比再维护一套并行的池便宜得多。
+	 */
+	bool bPickup = false;
 };
