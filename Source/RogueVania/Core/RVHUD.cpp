@@ -386,8 +386,10 @@ void ARVHUD::DrawInteractPrompt(const ARVGameMode* GameMode, float Pixel, float 
 		return;
 	}
 
-	const ARVAltar* Altar = GameMode->GetPromptAltar();
-	if (!Altar)
+	// 文本与颜色都由物件自己给（"OPEN" / "UNSEAL 8" / "FULL HEAL 15"），
+	// HUD 只负责排版 —— 以后加新的可交互物件不用再动这个函数。
+	const FString Text = GameMode->GetPromptText();
+	if (Text.IsEmpty())
 	{
 		return;
 	}
@@ -397,24 +399,7 @@ void ARVHUD::DrawInteractPrompt(const ARVGameMode* GameMode, float Pixel, float 
 		DrawRect(C, X * Pixel, Y * Pixel, W * Pixel, H * Pixel);
 	};
 
-	const URVProgression* Prog = GameMode->GetProgression();
-	const int32 Bank = Prog ? Prog->GetBankCells() : 0;
-	const bool bOwned = Altar->IsUnlocked();
-	const int32 Cost = Altar->GetCost();
-
-	FString Text;
-	FLinearColor TextColor = ColorText;
-	if (bOwned)
-	{
-		Text = FString::Printf(TEXT("%s  OWNED"), *Altar->GetLabel());
-		TextColor = ColorSlotActive;
-	}
-	else
-	{
-		Text = FString::Printf(TEXT("%s  %d"), *Altar->GetLabel(), Cost);
-		// 买不起就压暗：不用再画一行 "NEED"，480x270 下多一行字就把画面塞满了
-		TextColor = (Bank >= Cost) ? ColorText : ColorTextDim;
-	}
+	const FLinearColor TextColor = GameMode->GetPromptColor();
 
 	const float KeySize = 14.0f;
 	const float Gap = 5.0f;

@@ -309,6 +309,11 @@ void ARVPlayerChar::Tick(float DeltaSeconds)
 	ApplyFacing();
 }
 
+void ARVPlayerChar::SetInvulnerable(float Seconds)
+{
+	InvulnTimer = FMath::Max(InvulnTimer, Seconds);
+}
+
 void ARVPlayerChar::StepTimers(float DeltaSeconds)
 {
 	if (InvulnTimer > 0.0f)

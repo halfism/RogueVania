@@ -13,9 +13,12 @@
 namespace
 {
 	/** 细胞配色（sRGB 目标 → 线性由 RVArtMaterial 的 Tint 直接写线性，这里按 sRGB 换算好）。 */
-	const FLinearColor CellCoreColor(0.16f, 1.00f, 0.55f);   // sRGB ≈ (108, 255, 197)
-	const FLinearColor CellShellColor(0.02f, 0.16f, 0.10f);  // 暗青，压在核心外面
-	const FLinearColor CellHaloColor(0.10f, 0.90f, 0.48f);
+	// 细胞是**金色**而不是青绿：青绿在场景里已经属于投掷兵和管线装饰，
+	// 一颗掉在地上的青绿晶体跟敌人混成一色（B7 的实战截图里就分不清"那是怪还是细胞"）。
+	// 金色同时和 HUD 的 "+N" 收益飘字一致 —— 看到金色 = 你赚到了。
+	const FLinearColor CellCoreColor(1.00f, 0.72f, 0.16f);   // sRGB ≈ (255, 224, 110)
+	const FLinearColor CellShellColor(0.22f, 0.11f, 0.02f);  // 暗金外壳，保住剪影
+	const FLinearColor CellHaloColor(1.00f, 0.56f, 0.10f);
 
 	/** 像素吸附：1 内部像素 = 4uu，圆到网格上边缘才是硬的。 */
 	float Snap4(float V)
@@ -62,7 +65,9 @@ ARVPickup::ARVPickup()
 	// 否则会被彼此的厚度埋掉（B4 的挂件踩过一次）。
 	Shell = MakePart(TEXT("Shell"), FVector(0.22f, 0.06f, 0.26f), FVector(0.0f, 0.0f, 0.0f));
 	Core = MakePart(TEXT("Core"), FVector(0.12f, 0.08f, 0.16f), FVector(0.0f, -6.0f, 0.0f));
-	Halo = MakePart(TEXT("Halo"), FVector(0.60f, 0.02f, 0.60f), FVector(0.0f, 2.0f, 0.0f));
+	// 光晕 40uu（= 10px）：之前 60uu 时，一串细胞按 30uu 间距掉落，光晕互相重叠，
+	// 五颗并成一整条金色横带（宝箱"开箱撒细胞"那张图里就完全数不出颗粒数）。
+	Halo = MakePart(TEXT("Halo"), FVector(0.40f, 0.02f, 0.40f), FVector(0.0f, 2.0f, 0.0f));
 }
 
 void ARVPickup::BeginPlay()

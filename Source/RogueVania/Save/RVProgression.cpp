@@ -141,6 +141,21 @@ void URVProgression::AddRunCells(int32 Amount)
 	TotalEarned += Amount;
 }
 
+bool URVProgression::SpendRunCells(int32 Amount)
+{
+	if (Amount <= 0)
+	{
+		return true;
+	}
+	if (RunCells < Amount)
+	{
+		LastFailReason = TEXT("NEED CELLS");
+		return false;
+	}
+	RunCells -= Amount;
+	return true;
+}
+
 void URVProgression::OnDeath()
 {
 	// 这一行是 roguelite 的全部惩罚：本轮捡的全没了，但已经存进枢纽的不动。

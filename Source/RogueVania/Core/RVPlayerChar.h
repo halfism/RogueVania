@@ -83,6 +83,9 @@ public:
 	/** 探针用：按固定步长推进无敌/闪白计时器。 */
 	void StepTimers(float DeltaSeconds);
 
+	/** 演出用：把手动无敌顶到至少这么多秒（截图摆拍时避免被围殴打成闪白剪影）。 */
+	void SetInvulnerable(float Seconds);
+
 	/**
 	 * 表现层：起跳/落地尘土 + 翻滚残影。纯视觉，不改物理。
 	 *

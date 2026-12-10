@@ -61,6 +61,13 @@ public:
 	/** 捡到细胞。 */
 	void AddRunCells(int32 Amount);
 
+	/**
+	 * 局内消费（B7：宝箱开锁、商店购物）。
+	 * 从 RunCells 扣 —— 花的是"这一轮还没带回去的"，所以买完就得更小心别死。
+	 * 不够返回 false 且不动任何状态，原因写进 LastFailReason。
+	 */
+	bool SpendRunCells(int32 Amount);
+
 	/** 死亡：本轮细胞清空，RunsPlayed +1，BestRunCells 更新，写盘。 */
 	void OnDeath();
 

@@ -28,6 +28,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Level/RVAltar.h"
+#include "Level/RVChest.h"
+#include "Level/RVPortal.h"
+#include "Level/RVShop.h"
 #include "Level/RVLevelBuilder.h"
 #include "Level/RVLevelGenerator.h"
 #include "Level/RVRoomLibrary.h"
@@ -120,7 +123,11 @@ void ARVGameMode::BeginPlay()
 	const bool bArmsShots = FParse::Param(FCommandLine::Get(), TEXT("rvarms"));
 	const bool bMenagerie = FParse::Param(FCommandLine::Get(), TEXT("rvmenagerie"));
 	const bool bM5Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm5probe"));
-	bM5Mode = bM5Probe;
+	// -rvbalance：B7 之前的手感体检 —— 连跑 3 局完整循环，量一遍细胞供给与价格的关系。
+	// 它同样要关掉自动通关/死亡计时，否则探针自己搬运玩家时会被 Tick 抢着结算。
+	const bool bBalance = FParse::Param(FCommandLine::Get(), TEXT("rvbalance"));
+	const bool bB7Probe = FParse::Param(FCommandLine::Get(), TEXT("rvb7probe"));
+	bM5Mode = bM5Probe || bBalance || bB7Probe;
 
 	// 经济/存档。探针必须写独立的槽 —— 绝不能让一次验收把玩家真实存档冲掉。
 	// -rvsave=<槽名> 是给手动调试用的第三档。
@@ -133,7 +140,7 @@ void ARVGameMode::BeginPlay()
 		}
 		else
 		{
-			Progression->Init(bM5Probe ? FString(URVSaveGame::ProbeSlot) : FString(URVSaveGame::DefaultSlot));
+			Progression->Init((bM5Probe || bBalance) ? FString(URVSaveGame::ProbeSlot) : FString(URVSaveGame::DefaultSlot));
 		}
 	}
 
@@ -207,6 +214,26 @@ void ARVGameMode::BeginPlay()
 			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM5Probe, 0.45f, false);
 			// 探针内部摆好场景后自己安排拍照
 			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.6f, false);
+		}
+		else if (bBalance)
+		{
+			// 手感体检：探针先连跑 3 局（纯逻辑，瞬间完成），再把玩家丢进第一间房拍实战画面。
+			ShotName = TEXT("B_Playtest");
+			FTimerHandle HProbe;
+			FTimerHandle HShot;
+			FTimerHandle HQuit;
+			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunBalanceProbe, 0.45f, false);
+			GetWorldTimerManager().SetTimer(HShot, this, &ARVGameMode::TakeShot, 1.8f, false);
+			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 2.8f, false);
+		}
+		else if (bB7Probe)
+		{
+			// B7：三件套的交互断言 + 四件并排的图鉴机位（探针内部自己安排拍照）。
+			ShotName = TEXT("B7_Objects");
+			FTimerHandle HProbe;
+			FTimerHandle HQuit;
+			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunB7Probe, 0.45f, false);
+			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.2f, false);
 		}
 		return;
 	}
@@ -323,27 +350,107 @@ void ARVGameMode::Tick(float DeltaSeconds)
 		StepDeathTimer(DeltaSeconds);
 	}
 
-	// 交互提示：站在哪座解锁台前（HUD 画底部那行 "F ..."）。
+	// 交互提示：站在哪座解锁台 / 宝箱 / 商店前（HUD 画底部那行 "F ..."）。
+	// 三选一取最近的那个 —— 物件摆得再近，玩家按 F 也是开离自己最近的那件。
 	PromptAltar = nullptr;
+	PromptText.Reset();
 	if (Player && !Player->IsDead())
 	{
+		float BestDist = TNumericLimits<float>::Max();
+
 		for (ARVAltar* Altar : Altars)
 		{
-			if (IsValid(Altar) && Altar->IsPlayerInRange(Player))
+			if (!IsValid(Altar) || !Altar->IsPlayerInRange(Player))
 			{
-				PromptAltar = Altar;
-				break;
+				continue;
 			}
+			const float Dist = FVector::Dist2D(Altar->GetActorLocation(), Player->GetActorLocation());
+			if (Dist >= BestDist)
+			{
+				continue;
+			}
+			const FString Text = Altar->IsUnlocked()
+				? FString::Printf(TEXT("%s  OWNED"), *Altar->GetLabel())
+				: FString::Printf(TEXT("%s  %d"), *Altar->GetLabel(), Altar->GetCost());
+			if (Text.IsEmpty())
+			{
+				continue;
+			}
+			BestDist = Dist;
+			PromptAltar = Altar;
+			PromptText = Text;
+			PromptColor = Altar->IsUnlocked()
+				? FLinearColor(0.90f, 0.68f, 0.28f)
+				: ((Progression && Progression->GetBankCells() >= Altar->GetCost())
+					? FLinearColor(1.0f, 0.86f, 0.50f)
+					: FLinearColor(0.62f, 0.30f, 0.30f));
+		}
+
+		for (ARVChest* Chest : Chests)
+		{
+			if (!IsValid(Chest) || !Chest->IsPlayerInRange(Player))
+			{
+				continue;
+			}
+			const float Dist = FVector::Dist2D(Chest->GetActorLocation(), Player->GetActorLocation());
+			if (Dist >= BestDist)
+			{
+				continue;
+			}
+			FLinearColor Color;
+			const FString Text = Chest->GetPrompt(Progression, Color);
+			if (Text.IsEmpty())
+			{
+				continue;
+			}
+			BestDist = Dist;
+			PromptAltar = nullptr;
+			PromptText = Text;
+			PromptColor = Color;
+		}
+
+		for (ARVShop* Shop : Shops)
+		{
+			if (!IsValid(Shop) || !Shop->IsPlayerInRange(Player))
+			{
+				continue;
+			}
+			const float Dist = FVector::Dist2D(Shop->GetActorLocation(), Player->GetActorLocation());
+			if (Dist >= BestDist)
+			{
+				continue;
+			}
+			FLinearColor Color;
+			const FString Text = Shop->GetPrompt(Progression, Color);
+			if (Text.IsEmpty())
+			{
+				continue;
+			}
+			BestDist = Dist;
+			PromptAltar = nullptr;
+			PromptText = Text;
+			PromptColor = Color;
 		}
 	}
 
-	// 通关：活着走到终点房右边缘之外
-	if (!bM5Mode && !bDeathPending && Player && !Player->IsDead() && Layout.Rooms.Num() > 0)
+	// 通关：走进终点房的传送门（B7 起门是唯一通路，不再靠"走出右边缘"这条看不见的墙）。
+	// 只在门没生成出来时退回旧的边缘判定 —— 否则玩家会被堵死在终点房。
+	if (!bM5Mode && !bDeathPending && Player && !Player->IsDead())
 	{
-		const float RightEdge = static_cast<float>(Layout.Max.X) * RV_CELL_SIZE;
-		if (Player->GetActorLocation().X > RightEdge + 40.0f)
+		if (Portal)
 		{
-			OnLevelCleared();
+			if (Portal->IsPlayerInside(Player))
+			{
+				OnLevelCleared();
+			}
+		}
+		else if (Layout.Rooms.Num() > 0)
+		{
+			const float RightEdge = static_cast<float>(Layout.Max.X) * RV_CELL_SIZE;
+			if (Player->GetActorLocation().X > RightEdge + 40.0f)
+			{
+				OnLevelCleared();
+			}
 		}
 	}
 
@@ -537,9 +644,11 @@ void ARVGameMode::BuildGeneratedLevel(int32 Seed)
 	}
 	Altars.Reset();
 	PromptAltar = nullptr;
+	PromptText.Reset();
 	SpawnAltars();
 
 	SpawnEnemies(Seed);
+	SpawnProps(Seed);
 }
 
 void ARVGameMode::SpawnAltars()
@@ -634,7 +743,9 @@ void ARVGameMode::SpawnEnemies(int32 Seed)
 			continue;
 		}
 
-		const int32 Count = Rng.RandRange(1, 3);
+		// 2~4 只：原来的 1~3 只让一局只有 6~7 个敌人（8 间房里只有 4 间直通房），
+		// 全清才 12 个细胞 —— 连第一件解锁（40）都要打 3.3 局，前期太磨。
+		const int32 Count = Rng.RandRange(2, 4);
 		for (int32 k = 0; k < Count; ++k)
 		{
 			const int32 CellX = Rng.RandRange(2, Chunk.Width - 3);
@@ -685,6 +796,265 @@ void ARVGameMode::SpawnEnemies(int32 Seed)
 	}
 
 	UE_LOG(LogRV, Display, TEXT("[RV] spawned %d enemies"), Enemies.Num());
+}
+
+void ARVGameMode::SpawnProps(int32 Seed)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 重开一局地图全换，上一批物件必须先清掉，否则会残留在旧坐标的空中。
+	for (ARVChest* Chest : Chests)
+	{
+		if (IsValid(Chest))
+		{
+			Chest->Destroy();
+		}
+	}
+	Chests.Reset();
+	for (ARVShop* Shop : Shops)
+	{
+		if (IsValid(Shop))
+		{
+			Shop->Destroy();
+		}
+	}
+	Shops.Reset();
+	if (IsValid(Portal))
+	{
+		Portal->Destroy();
+	}
+	Portal = nullptr;
+
+	const TArray<FRVRoomChunk>& Library = RVRoomLibrary::Chunks();
+	if (Layout.Rooms.Num() < 3)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	// 这一列能不能站人：从上往下找第一格实心，它上面一格就是站立面。
+	auto FindFloorY = [](const FRVRoomChunk& Chunk, int32 CellX, int32& OutFloorY)
+	{
+		if (CellX < 0 || CellX >= Chunk.Width)
+		{
+			return false;
+		}
+		for (int32 Y = 0; Y < Chunk.Height; ++Y)
+		{
+			if (Chunk.IsSolid(CellX, Y))
+			{
+				OutFloorY = Y + 1;
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// 只挑中间那些够宽的直通房：起点房已经有枢纽台，终点房要留给传送门。
+	TArray<int32> Candidates;
+	for (int32 i = 1; i + 1 < Layout.Rooms.Num(); ++i)
+	{
+		const FRVRoomPlacement& Room = Layout.Rooms[i];
+		if (!Library.IsValidIndex(Room.ChunkIndex))
+		{
+			continue;
+		}
+		const FRVRoomChunk& Chunk = Library[Room.ChunkIndex];
+		if (Chunk.Tag != TEXT("straight") || Chunk.Width < 8)
+		{
+			continue;
+		}
+		Candidates.Add(i);
+	}
+
+	FRandomStream Rng(Seed * 31 + 7);
+
+	TArray<float> PlacedX;
+
+	// 落位：从想要的列往两边扫，找第一个"脚下有实心、头顶一格空"的列。
+	// 直接用"房宽/2"当落点是错的 —— 掷坑、阶梯、柱阵房间里，中间那列经常是空的。
+	auto TryFindSpot = [&](const FRVRoomPlacement& Room, const FRVRoomChunk& Chunk,
+		int32 PreferX, int32& OutX, FVector& OutLoc) -> bool
+	{
+		for (int32 Step = 0; Step < Chunk.Width; ++Step)
+		{
+			for (int32 Sign = -1; Sign <= 1; Sign += 2)
+			{
+				const int32 X = PreferX + Step * Sign;
+				if (X < 2 || X > Chunk.Width - 3)
+				{
+					continue;
+				}
+
+				int32 FloorY = 0;
+				if (!FindFloorY(Chunk, X, FloorY))
+				{
+					continue;
+				}
+				if (Chunk.IsSolid(X, FloorY) || Chunk.IsSolid(X, FloorY + 1))
+				{
+					continue;
+				}
+
+				const float WorldX = (Room.Origin.X + X + 0.5f) * RV_CELL_SIZE;
+				// 已经摆过的东西别挨太近：交互半径 120/140，两件离不到 320uu 时按 F 会点错。
+				bool bTooClose = false;
+				for (const float Other : PlacedX)
+				{
+					if (FMath::Abs(Other - WorldX) < 320.0f)
+					{
+						bTooClose = true;
+						break;
+					}
+				}
+				if (bTooClose)
+				{
+					continue;
+				}
+
+				OutX = X;
+				OutLoc = FVector(WorldX, 0.0f, (Room.Origin.Y + FloorY) * RV_CELL_SIZE);
+				return true;
+			}
+		}
+		return false;
+	};
+
+	// 候选房顺序按种子打乱：同一个种子每次一致，不同种子摆在不同房。
+	TArray<int32> Order = Candidates;
+	for (int32 i = Order.Num() - 1; i > 0; --i)
+	{
+		Order.Swap(i, Rng.RandRange(0, i));
+	}
+
+	bool bChestPlaced = false;
+	bool bShopPlaced = false;
+
+	// 两遍：第一遍尽量分房摆（宝箱一间、商店另一间）；第二遍才允许同一间房的另一列 ——
+	// 候选房只剩一间时也得把两件都摆出来，否则"商店"这个功能在某局里等于不存在。
+	for (int32 Attempt = 0; Attempt < 2 && Candidates.Num() > 0; ++Attempt)
+	{
+		for (int32 Idx : Order)
+		{
+			if (bChestPlaced && bShopPlaced)
+			{
+				break;
+			}
+
+			const FRVRoomPlacement& Room = Layout.Rooms[Idx];
+			if (!Library.IsValidIndex(Room.ChunkIndex))
+			{
+				continue;
+			}
+			const FRVRoomChunk& Chunk = Library[Room.ChunkIndex];
+
+			int32 CellX = 0;
+			FVector Location = FVector::ZeroVector;
+
+			if (!bChestPlaced && TryFindSpot(Room, Chunk, Chunk.Width / 2, CellX, Location))
+			{
+				ARVChest* Chest = World->SpawnActor<ARVChest>(
+					ARVChest::StaticClass(), Location, FRotator::ZeroRotator, Params);
+				if (Chest)
+				{
+					// 4~6 个，1/3 概率带封印（花 8 换 12）：给玩家一个"值不值得赌"的选择。
+					const bool bSealed = (Rng.RandRange(0, 2) == 0);
+					Chest->InitChest(bSealed ? 12 : Rng.RandRange(4, 6), bSealed ? 8 : 0);
+					Chests.Add(Chest);
+					PlacedX.Add(Location.X);
+					bChestPlaced = true;
+					continue;
+				}
+			}
+
+			if (!bShopPlaced && TryFindSpot(Room, Chunk, Chunk.Width * 2 / 3, CellX, Location))
+			{
+				ARVShop* Shop = World->SpawnActor<ARVShop>(
+					ARVShop::StaticClass(), Location, FRotator::ZeroRotator, Params);
+				if (Shop)
+				{
+					Shops.Add(Shop);
+					PlacedX.Add(Location.X);
+					bShopPlaced = true;
+				}
+			}
+		}
+	}
+
+	// 终点房最右端立一道门。放在 Width-4 列：离右边缘 400uu，玩家进门前不会误触。
+	{
+		const int32 EndIdx = Layout.Rooms.Num() - 1;
+		const FRVRoomPlacement& Room = Layout.Rooms[EndIdx];
+		if (Library.IsValidIndex(Room.ChunkIndex))
+		{
+			const FRVRoomChunk& Chunk = Library[Room.ChunkIndex];
+
+			// 门高 2.2 格：要从最右边往左扫，找第一列"脚下有地板、头顶三格空"的位置。
+			// 固定在 Width-4 列在阶梯/柱子房里会半个门插进地里。
+			int32 CellX = -1;
+			int32 FloorY = 0;
+			for (int32 X = Chunk.Width - 3; X >= 2 && CellX < 0; --X)
+			{
+				int32 FY = 0;
+				if (!FindFloorY(Chunk, X, FY))
+				{
+					continue;
+				}
+				if (Chunk.IsSolid(X, FY) || Chunk.IsSolid(X, FY + 1) || Chunk.IsSolid(X, FY + 2))
+				{
+					continue;
+				}
+				CellX = X;
+				FloorY = FY;
+			}
+
+			if (CellX >= 0)
+			{
+				const FVector Location(
+					(Room.Origin.X + CellX + 0.5f) * RV_CELL_SIZE,
+					0.0f,
+					(Room.Origin.Y + FloorY) * RV_CELL_SIZE);
+
+				Portal = World->SpawnActor<ARVPortal>(
+					ARVPortal::StaticClass(), Location, FRotator::ZeroRotator, Params);
+			}
+		}
+	}
+
+	UE_LOG(LogRV, Display, TEXT("[RV] props: chests=%d shops=%d portal=%d"),
+		Chests.Num(), Shops.Num(), Portal ? 1 : 0);
+}
+
+int32 ARVGameMode::GetChestCount() const
+{
+	int32 Count = 0;
+	for (const ARVChest* Chest : Chests)
+	{
+		if (IsValid(Chest))
+		{
+			++Count;
+		}
+	}
+	return Count;
+}
+
+int32 ARVGameMode::GetShopCount() const
+{
+	int32 Count = 0;
+	for (const ARVShop* Shop : Shops)
+	{
+		if (IsValid(Shop))
+		{
+			++Count;
+		}
+	}
+	return Count;
 }
 
 // ---------------------------------------------------------------- M5 经济闭环
@@ -907,9 +1277,12 @@ void ARVGameMode::TryInteract()
 		return;
 	}
 
-	// 最近的台子优先：两座台子放得近时，站在中间按 F 应该买脚下的那座。
-	ARVAltar* Best = nullptr;
+	// 最近的可交互物件优先：摆得近时，玩家按 F 应该操作脚下/手边那一件。
+	// 判定顺序与 Tick 里生成提示的顺序一致 —— 屏幕上看得到什么，按 F 就是它。
+	AActor* BestActor = nullptr;
+	int32 BestKind = 0;   // 0 = 解锁台, 1 = 宝箱, 2 = 商店
 	float BestDist = TNumericLimits<float>::Max();
+
 	for (ARVAltar* Altar : Altars)
 	{
 		if (!IsValid(Altar) || !Altar->IsPlayerInRange(Player))
@@ -920,18 +1293,60 @@ void ARVGameMode::TryInteract()
 		if (Dist < BestDist)
 		{
 			BestDist = Dist;
-			Best = Altar;
+			BestActor = Altar;
+			BestKind = 0;
+		}
+	}
+	for (ARVChest* Chest : Chests)
+	{
+		if (!IsValid(Chest) || Chest->IsOpened() || !Chest->IsPlayerInRange(Player))
+		{
+			continue;
+		}
+		const float Dist = FVector::Dist2D(Chest->GetActorLocation(), Player->GetActorLocation());
+		if (Dist < BestDist)
+		{
+			BestDist = Dist;
+			BestActor = Chest;
+			BestKind = 1;
+		}
+	}
+	for (ARVShop* Shop : Shops)
+	{
+		if (!IsValid(Shop) || Shop->GetUnsoldCount() == 0 || !Shop->IsPlayerInRange(Player))
+		{
+			continue;
+		}
+		const float Dist = FVector::Dist2D(Shop->GetActorLocation(), Player->GetActorLocation());
+		if (Dist < BestDist)
+		{
+			BestDist = Dist;
+			BestActor = Shop;
+			BestKind = 2;
 		}
 	}
 
-	if (!Best)
+	if (!BestActor)
 	{
 		return;
 	}
 
-	const bool bBought = Best->Interact(Progression, Player);
-	UE_LOG(LogRV, Display, TEXT("[RV] interact %s bought=%d (%s)"),
-		*Best->GetUnlockId().ToString(), bBought ? 1 : 0, *Progression->GetLastFailReason());
+	bool bOk = false;
+	if (BestKind == 0)
+	{
+		bOk = CastChecked<ARVAltar>(BestActor)->Interact(Progression, Player);
+	}
+	else if (BestKind == 1)
+	{
+		bOk = CastChecked<ARVChest>(BestActor)->Interact(Progression, Player);
+	}
+	else
+	{
+		bOk = CastChecked<ARVShop>(BestActor)->Interact(Progression, Player);
+	}
+
+	UE_LOG(LogRV, Display, TEXT("[RV] interact kind=%d ok=%d (%s)"),
+		BestKind, bOk ? 1 : 0, *Progression->GetLastFailReason());
 }
 
 ARVProjectile* ARVGameMode::SpawnProjectile(const FVector& Start, const FVector& Velocity, float Damage,
@@ -2723,6 +3138,709 @@ void ARVGameMode::RunM5Probe()
 	else
 	{
 		UE_LOG(LogRV, Error, TEXT("RVPROBE_M5_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
+	}
+}
+
+// ---------------------------------------------------------------- 手感体检（B7 之前）
+
+void ARVGameMode::RunBalanceProbe()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move || !Player->Weapon || !Progression || Enemies.Num() < 1)
+	{
+		ProbeFail = 1;
+		ProbeSummary = TEXT("RVPROBE_BAL_FAIL missing actor");
+		UE_LOG(LogRV, Error, TEXT("[RVBAL] FAIL missing actor (enemies=%d prog=%d)"),
+			Enemies.Num(), Progression ? 1 : 0);
+		return;
+	}
+
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVBAL] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVBAL] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	URVMovementComponent* PM = Player->Move;
+	const float Dt = 1.0f / 120.0f;
+
+	Player->bSimulatedInput = true;
+	PM->SetSimulatedExternal(true);
+	Player->Weapon->SetSimulatedExternal(true);
+	bHitStopEnabled = false;
+	bFxPaused = true;
+
+	auto StepPickupsN = [this, Dt](int32 Count)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			StepPickups(Dt);
+		}
+	};
+
+	// 从零存款开始体检：否则上一次留下的存款会把"要几局才买得起"算小。
+	Progression->ResetStorage();
+
+	const int32 RunCount = 3;
+	TArray<int32> RunCells;
+	TArray<int32> RunEnemies;
+	TArray<int32> RunDrop;
+
+	// 兵种配比（三局累计）。它不是"手感"，是难度梯度是否真的生效的旁证。
+	int32 ArchCount[3] = { 0, 0, 0 };
+	int32 ArchCells[3] = { 0, 0, 0 };
+	int32 FirstBuyRun = 0;   // 第几局结束时买得起第一件（0 = 三局都没攒够）
+
+	const int32 DJCost = RVUnlock::GetCost(RVUnlock::DoubleJump());
+	const int32 HPCost = RVUnlock::GetCost(RVUnlock::MaxHealth());
+
+	for (int32 Run = 0; Run < RunCount; ++Run)
+	{
+		int32 Drop = 0;
+		for (ARVEnemy* Enemy : Enemies)
+		{
+			if (!IsValid(Enemy))
+			{
+				continue;
+			}
+			// 敌人自己乱跑会跑出拾取路径，测的是"全清一局能拿到多少"，先钉住。
+			Enemy->SetSimulated(true);
+
+			const int32 Idx = FMath::Clamp(static_cast<int32>(Enemy->GetArchetype()), 0, 2);
+			++ArchCount[Idx];
+			ArchCells[Idx] += Enemy->GetArchetypeData().CellDrop;
+			Drop += Enemy->GetArchetypeData().CellDrop;
+		}
+
+		// 真实击杀路径：和玩家砍死敌人走同一个 ReceiveHit → OnEnemyKilled → SpawnPickup。
+		// 不直接调 OnEnemyKilled，是为了连带验证"死亡 → 掉落"这一环没断。
+		for (ARVEnemy* Enemy : Enemies)
+		{
+			if (!IsValid(Enemy) || !Enemy->IsAlive())
+			{
+				continue;
+			}
+			FRVHitInfo Kill;
+			Kill.Damage = 9999.0f;
+			Kill.Knockback = 0.0f;
+			Kill.Dir = 1;
+			Kill.SourceLocation = Enemy->GetActorLocation() + FVector(40.0f, 0.0f, 0.0f);
+			Enemy->ReceiveHit(Kill);
+		}
+
+		// 掉落先弹开（约 0.35s），再逐颗"走过去捡"：瞬移重合，磁吸判定必中。
+		StepPickupsN(42);
+		for (int32 Guard = 0; Guard < 96 && GetLivePickupCount() > 0; ++Guard)
+		{
+			ARVPickup* Next = nullptr;
+			for (ARVPickup* Pick : Pickups)
+			{
+				if (IsValid(Pick) && !Pick->IsCollected())
+				{
+					Next = Pick;
+					break;
+				}
+			}
+			if (!Next)
+			{
+				break;
+			}
+			PM->ResetState(Next->GetActorLocation());
+			StepPickupsN(8);
+		}
+		StepPickupsN(120);
+
+		const int32 Gained = Progression->GetRunCells();
+		RunCells.Add(Gained);
+		RunEnemies.Add(Enemies.Num());
+		RunDrop.Add(Drop);
+
+		Check(Gained == Drop, FString::Printf(TEXT("run%d-all-cells-collected"), Run + 1),
+			FString::Printf(TEXT("enemies=%d drop=%d picked=%d"), Enemies.Num(), Drop, Gained));
+
+		// 活着走到终点 == Deposit（OnLevelCleared 里就是这一句）。
+		Progression->Deposit();
+
+		if (FirstBuyRun == 0 && Progression->GetBankCells() >= DJCost)
+		{
+			FirstBuyRun = Run + 1;
+		}
+
+		// 真重开一局：换种子、重建关卡/敌人/枢纽台，下一轮统计的是全新的一局。
+		RestartRun(CurrentSeed + 1);
+
+		Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+		if (!Player || !Player->Move || !Player->Weapon)
+		{
+			Check(false, TEXT("restart-keeps-player"), TEXT("null player after restart"));
+			break;
+		}
+		PM = Player->Move;
+		Player->bSimulatedInput = true;
+		PM->SetSimulatedExternal(true);
+		Player->Weapon->SetSimulatedExternal(true);
+	}
+
+	const int32 TotalBanked = Progression->GetBankCells();
+	const int32 Runs = FMath::Max(1, RunCells.Num());
+	const int32 AvgCells = TotalBanked / Runs;
+
+	int32 MinCells = MAX_int32;
+	int32 MaxCells = 0;
+	int32 MinEnemies = MAX_int32;
+	int32 MaxEnemies = 0;
+	for (int32 i = 0; i < RunCells.Num(); ++i)
+	{
+		MinCells = FMath::Min(MinCells, RunCells[i]);
+		MaxCells = FMath::Max(MaxCells, RunCells[i]);
+		MinEnemies = FMath::Min(MinEnemies, RunEnemies[i]);
+		MaxEnemies = FMath::Max(MaxEnemies, RunEnemies[i]);
+	}
+	if (RunCells.Num() == 0)
+	{
+		MinCells = 0;
+		MinEnemies = 0;
+	}
+
+	// 一行把结论写完 —— 这一行就是本次体检要的答案。
+	UE_LOG(LogRV, Display,
+		TEXT("[RVBAL] summary: runs=%d enemies/run=%d..%d cells/run avg=%d (%d..%d) bank3=%d "
+			 "djCost=%d hpCost=%d firstBuyRun=%d archetypes=%d/%d/%d cells=%d/%d/%d"),
+		RunCells.Num(), MinEnemies, MaxEnemies, AvgCells, MinCells, MaxCells, TotalBanked,
+		DJCost, HPCost, FirstBuyRun, ArchCount[0], ArchCount[1], ArchCount[2],
+		ArchCells[0], ArchCells[1], ArchCells[2]);
+
+	// 判据 1：一局的供给量要撑得起"局内能看到进展"，又不能一局就把商店搬空。
+	// 下限 18 ≈ 第一件（40）两局内可达；上限 45 ≈ 三局内两件都买齐且还有余。
+	Check(AvgCells >= 18 && AvgCells <= 45, TEXT("cells-per-run-sane"),
+		FString::Printf(TEXT("avg=%d (want 18..45)"), AvgCells));
+
+	// 判据 2：第一件解锁必须在前两局买到 —— 这是"再来一局"的动机，第三局才买到就太磨
+	Check(FirstBuyRun >= 1 && FirstBuyRun <= 2, TEXT("first-unlock-within-2-runs"),
+		FString::Printf(TEXT("firstBuyRun=%d cost=%d (want 1..2)"), FirstBuyRun, DJCost));
+
+	// 判据 3：三局内两件都买齐，否则前期成长太慢
+	Check(TotalBanked >= DJCost + HPCost, TEXT("both-unlocks-within-3-runs"),
+		FString::Printf(TEXT("bank3=%d need=%d"), TotalBanked, DJCost + HPCost));
+
+	// 判据 4：密度合理。6 间直通房 × 1~3 只 = 6..18
+	Check(MinEnemies >= 4 && MaxEnemies <= 20, TEXT("enemy-density-sane"),
+		FString::Printf(TEXT("enemies/run=%d..%d (want 4..20)"), MinEnemies, MaxEnemies));
+
+	// 判据 5：三种兵种都要出现，否则难度梯度只是纸面上的
+	Check(ArchCount[0] > 0 && ArchCount[1] > 0 && ArchCount[2] > 0, TEXT("three-archetypes-present"),
+		FString::Printf(TEXT("charger=%d thrower=%d shield=%d"),
+			ArchCount[0], ArchCount[1], ArchCount[2]));
+
+	// ---- 实战画面：挑敌人最密的那间房，把玩家丢进去，让它们真的追过来 ----
+	RestartRun(CurrentSeed);
+	Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (Player && Player->Move && Enemies.Num() >= 2)
+	{
+		// 同房邻居最多的那只当锚点。房间之间有墙，X 差 700uu 以内基本就是同一间。
+		ARVEnemy* Anchor = nullptr;
+		int32 BestNear = 0;
+		for (ARVEnemy* Enemy : Enemies)
+		{
+			if (!IsValid(Enemy))
+			{
+				continue;
+			}
+			int32 Near = 0;
+			for (ARVEnemy* Other : Enemies)
+			{
+				if (IsValid(Other) &&
+					FMath::Abs(Other->GetActorLocation().X - Enemy->GetActorLocation().X) < 700.0f)
+				{
+					++Near;
+				}
+			}
+			if (Near > BestNear)
+			{
+				BestNear = Near;
+				Anchor = Enemy;
+			}
+		}
+
+		if (Anchor)
+		{
+			const FVector Base = Anchor->GetActorLocation();
+			const float StandX = Base.X + 230.0f;
+
+			Player->Move->ResetState(FVector(StandX, 0.0f, Base.Z + 20.0f));
+			Player->Move->SetFacing(-1);
+
+			// 演出用无敌：敌人贴脸挥砍时不会把玩家打成闪白剪影
+			// （受击闪白 0.12s + 无敌 0.8s，随机截图有 15% 概率正好拍到白剪影）。
+			Player->SetInvulnerable(3.0f);
+
+			// 杀掉一只离玩家 300~600uu 的：细胞落在地上够不着 260 磁吸圈，画面才看得见。
+			ARVEnemy* Victim = nullptr;
+			float BestDist = 1.0e9f;
+			for (ARVEnemy* Enemy : Enemies)
+			{
+				if (!IsValid(Enemy) || !Enemy->IsAlive() || Enemy == Anchor)
+				{
+					continue;
+				}
+				const float Dist = FMath::Abs(Enemy->GetActorLocation().X - StandX);
+				if (Dist > 300.0f && Dist < 600.0f && Dist < BestDist)
+				{
+					BestDist = Dist;
+					Victim = Enemy;
+				}
+			}
+			if (Victim)
+			{
+				FRVHitInfo Kill;
+				Kill.Damage = 9999.0f;
+				Kill.Knockback = 0.0f;
+				Kill.Dir = 1;
+				Kill.SourceLocation = Victim->GetActorLocation() + FVector(40.0f, 0.0f, 0.0f);
+				Victim->ReceiveHit(Kill);
+			}
+			StepPickupsN(24);
+
+			// 其余敌人醒过来追人（不设 simulated = 走真实 AI）
+			for (ARVEnemy* Enemy : Enemies)
+			{
+				if (IsValid(Enemy) && Enemy->IsAlive())
+				{
+					Enemy->SetSimulated(false);
+				}
+			}
+
+			bCameraFollow = true;
+			CamFocus = Player->GetActorLocation() + FVector(0.0f, 0.0f, 60.0f);
+			if (PixelRig)
+			{
+				PixelRig->SetFocusPoint(CamFocus);
+			}
+		}
+	}
+
+	ProbeSummary = FString::Printf(TEXT("balance probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	if (ProbeFail == 0)
+	{
+		UE_LOG(LogRV, Display, TEXT("RVPROBE_BAL_OK pass=%d"), ProbePass);
+	}
+	else
+	{
+		UE_LOG(LogRV, Error, TEXT("RVPROBE_BAL_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
+	}
+
+	// 拍照前才撒细胞（探针本身是 0.45s 才被调起的，所以这里的 0.9 是"绝对 1.35s"，
+	// 距 1.8s 的截图还有 0.45s —— 太早撒会被磁吸吞掉，太晚就拍不到）。
+	FTimerHandle HPose;
+	GetWorldTimerManager().SetTimer(HPose, this, &ARVGameMode::PosePlaytestShot, 0.9f, false);
+}
+
+void ARVGameMode::PosePlaytestShot()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (!Player || !Player->Move)
+	{
+		return;
+	}
+
+	const FVector Feet = Player->GetActorLocation() - FVector(0.0f, 0.0f, Player->GetHalfHeight());
+	const float Facing = static_cast<float>(Player->Move->GetFacing());
+
+	// 落在磁吸圈（260uu）边缘以内一点点，但此刻不再推进拾取 —— 于是它们就停在
+	// 半空中朝玩家倾斜的位置，正是"刚打出来、正要飞来"那一瞬。
+	SpawnPickup(Feet + FVector(95.0f * Facing, 0.0f, 46.0f), 1);
+	SpawnPickup(Feet + FVector(150.0f * Facing, 0.0f, 30.0f), 1);
+	SpawnPickup(Feet + FVector(205.0f * Facing, 0.0f, 24.0f), 1);
+
+	for (int32 i = 0; i < 9; ++i)
+	{
+		StepPickups(1.0f / 120.0f);
+	}
+}
+
+// ---------------------------------------------------------------- B7 探针（经济物件）
+
+void ARVGameMode::RunB7Probe()
+{
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+	UWorld* World = GetWorld();
+	if (!Player || !Player->Move || !Player->Weapon || !Progression || !World)
+	{
+		ProbeFail = 1;
+		ProbeSummary = TEXT("RVPROBE_B7_FAIL missing actor");
+		UE_LOG(LogRV, Error, TEXT("[RVB7] FAIL missing actor"));
+		return;
+	}
+
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVB7] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVB7] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	URVMovementComponent* PM = Player->Move;
+	const float Dt = 1.0f / 120.0f;
+	Player->bSimulatedInput = true;
+	PM->SetSimulatedExternal(true);
+	Player->Weapon->SetSimulatedExternal(true);
+	bHitStopEnabled = false;
+
+	auto StepPickupsN = [this, Dt](int32 Count)
+	{
+		for (int32 i = 0; i < Count; ++i)
+		{
+			StepPickups(Dt);
+		}
+	};
+
+	Progression->ResetStorage();
+
+	// --- 1. 关卡里真的摆出来了 ---
+	Check(Chests.Num() >= 1 && Shops.Num() >= 1 && Portal != nullptr, TEXT("props-present"),
+		FString::Printf(TEXT("chests=%d shops=%d portal=%d"),
+			Chests.Num(), Shops.Num(), Portal ? 1 : 0));
+
+	// --- 2. 全是无碰撞：物件不能挡跑动，也不能改 M3 的碰撞 box 数 ---
+	{
+		bool bNoCollision = true;
+		for (const ARVChest* Chest : Chests)
+		{
+			bNoCollision &= Chest->Body->GetCollisionEnabled() == ECollisionEnabled::NoCollision;
+			bNoCollision &= Chest->Lid->GetCollisionEnabled() == ECollisionEnabled::NoCollision;
+		}
+		for (const ARVShop* Shop : Shops)
+		{
+			bNoCollision &= Shop->Base->GetCollisionEnabled() == ECollisionEnabled::NoCollision;
+		}
+		if (Portal)
+		{
+			bNoCollision &= Portal->FrameL->GetCollisionEnabled() == ECollisionEnabled::NoCollision;
+			bNoCollision &= Portal->FrameR->GetCollisionEnabled() == ECollisionEnabled::NoCollision;
+		}
+		Check(bNoCollision, TEXT("props-no-collision"), TEXT("all parts NoCollision"));
+	}
+
+	// --- 3. 宝箱开箱：掉落的细胞数 == 箱内数 ---
+	{
+		// 现摆一个普通箱来测：关卡里那个可能是封印箱（还得先解锁），混在一起就验不清"开箱掉几个"。
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ARVChest* ProbeChest = World->SpawnActor<ARVChest>(
+			ARVChest::StaticClass(), SpawnPoint + FVector(-200.0f, 0.0f, 0.0f),
+			FRotator::ZeroRotator, Params);
+		if (ProbeChest)
+		{
+			ProbeChest->InitChest(5, 0);
+			const int32 SpawnedBefore = PickupsSpawned;
+			const bool bOpened = ProbeChest->Interact(Progression, Player);
+			const int32 Delta = PickupsSpawned - SpawnedBefore;
+			Check(bOpened && ProbeChest->IsOpened() && Delta == 5, TEXT("chest-opens-and-drops"),
+				FString::Printf(TEXT("ok=%d opened=%d cells=%d spawnedDelta=%d"),
+					bOpened ? 1 : 0, ProbeChest->IsOpened() ? 1 : 0, ProbeChest->GetCells(), Delta));
+			ProbeChest->Destroy();
+		}
+	}
+
+	// --- 4. 封印箱：没细胞打不开、有细胞才扣钱解锁 ---
+	{
+		const FVector Spot = SpawnPoint + FVector(150.0f, 0.0f, 0.0f);
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ARVChest* Sealed = World->SpawnActor<ARVChest>(
+			ARVChest::StaticClass(), Spot, FRotator::ZeroRotator, Params);
+		if (Sealed)
+		{
+			Sealed->InitChest(12, 8);
+			Progression->ResetStorage();
+
+			const bool bNoCells = Sealed->Interact(Progression, Player);
+			Check(!bNoCells && Sealed->IsLocked(), TEXT("sealed-needs-cells"),
+				FString::Printf(TEXT("opened=%d locked=%d reason='%s'"),
+					bNoCells ? 1 : 0, Sealed->IsLocked() ? 1 : 0, *Progression->GetLastFailReason()));
+
+			Progression->AddRunCells(20);
+			const int32 RunBefore = Progression->GetRunCells();
+			const bool bUnseal = Sealed->Interact(Progression, Player);
+			Check(bUnseal && !Sealed->IsLocked() && RunBefore - Progression->GetRunCells() == 8,
+				TEXT("sealed-spends-run-cells"),
+				FString::Printf(TEXT("ok=%d run %d->%d locked=%d"),
+					bUnseal ? 1 : 0, RunBefore, Progression->GetRunCells(), Sealed->IsLocked() ? 1 : 0));
+			Sealed->Destroy();
+		}
+	}
+
+	// --- 5. 商店：三件依次买、扣钱、生效、卖完熄灯 ---
+	if (Shops.Num() > 0)
+	{
+		ARVShop* Shop = Shops[0];
+		Progression->ResetStorage();
+		Progression->AddRunCells(200);
+
+		const int32 Run0 = Progression->GetRunCells();
+		const float MaxHP0 = Player->GetMaxHealth();
+		const bool bHeal = Shop->Interact(Progression, Player);
+		Check(bHeal && Shop->GetSoldCount() == 1 && Run0 - Progression->GetRunCells() == 15,
+			TEXT("shop-buys-heal"),
+			FString::Printf(TEXT("ok=%d sold=%d run %d->%d"),
+				bHeal ? 1 : 0, Shop->GetSoldCount(), Run0, Progression->GetRunCells()));
+
+		const bool bMaxHP = Shop->Interact(Progression, Player);
+		Check(bMaxHP && Player->GetMaxHealth() > MaxHP0 + 14.5f, TEXT("shop-maxhp-applies"),
+			FString::Printf(TEXT("ok=%d maxhp %.0f->%.0f"), bMaxHP ? 1 : 0, MaxHP0, Player->GetMaxHealth()));
+
+		Shop->Interact(Progression, Player);
+		FLinearColor PromptCol;
+		const FString Prompt = Shop->GetPrompt(Progression, PromptCol);
+		Check(Shop->GetUnsoldCount() == 0 && Prompt.IsEmpty(), TEXT("shop-sells-out"),
+			FString::Printf(TEXT("unsold=%d prompt='%s'"), Shop->GetUnsoldCount(), *Prompt));
+	}
+
+	// --- 6. 提示行真的走到 HUD 上（Tick 里填 PromptText）---
+	{
+		Progression->ResetStorage();
+
+		// 已开的箱子不该再提示"OPEN"：站过去必须空白，否则玩家会一直按 F 而无事发生。
+		if (Chests.Num() > 0)
+		{
+			Chests[0]->Open();
+			PM->ResetState(Chests[0]->GetActorLocation() + FVector(110.0f, 0.0f, 100.0f));
+			PromptText.Reset();
+			Tick(0.0f);   // 探针是同步的，等不到引擎回调，手动跑一次
+			Check(PromptText.IsEmpty(), TEXT("prompt-clears-after-open"),
+				FString::Printf(TEXT("prompt='%s'"), *PromptText));
+		}
+
+		// 第 5 步已经把柜买空了，这里现摆一台没卖过的来验提示。
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ARVShop* Fresh = World->SpawnActor<ARVShop>(
+			ARVShop::StaticClass(), SpawnPoint + FVector(220.0f, 0.0f, 0.0f),
+			FRotator::ZeroRotator, Params);
+		if (Fresh)
+		{
+			// 必须进 Shops 数组：Tick 遍历的是它，不登记的话 HUD 永远看不到这台新店。
+			Shops.Add(Fresh);
+			PM->ResetState(Fresh->GetActorLocation() + FVector(-110.0f, 0.0f, 100.0f));
+			PromptText.Reset();
+			Tick(0.0f);
+			Check(!PromptText.IsEmpty(), TEXT("prompt-shows-on-shop"),
+				FString::Printf(TEXT("prompt='%s' unsold=%d"), *PromptText, Fresh->GetUnsoldCount()));
+		}
+	}
+
+	// --- 7. 传送门触发半径 + 通关结算 ---
+	if (Portal)
+	{
+		PM->ResetState(Portal->GetActorLocation());
+		const bool bInside = Portal->IsPlayerInside(Player);
+		PM->ResetState(Portal->GetActorLocation() + FVector(300.0f, 0.0f, 100.0f));
+		const bool bOutside = Portal->IsPlayerInside(Player);
+		Check(bInside && !bOutside, TEXT("portal-trigger-radius"),
+			FString::Printf(TEXT("inside=%d outside=%d"), bInside ? 1 : 0, bOutside ? 1 : 0));
+
+		Progression->AddRunCells(9);
+		const int32 SeedBefore = CurrentSeed;
+		const int32 BankBefore = Progression->GetBankCells();
+		OnLevelCleared();   // 就是 Tick 里"走进门"调的那一句
+		Check(CurrentSeed == SeedBefore + 1 && Progression->GetBankCells() >= BankBefore + 9,
+			TEXT("portal-clears-level"),
+			FString::Printf(TEXT("seed %d->%d bank %d->%d"),
+				SeedBefore, CurrentSeed, BankBefore, Progression->GetBankCells()));
+	}
+
+	// ---- 三张特写：宝箱两态 / 商店 / 传送门 ----
+	// 塞进一张图会糊成一团（三件尺寸不同、各自还带光晕，480x270 下并排就是一堆杂色），
+	// 所以每件单独一个机位：一张只交代一件事，验收时才能逐项核对。
+	FActorSpawnParameters ShootParams;
+	ShootParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	const float GroundZ = SpawnPoint.Z - 100.0f;
+	const FVector ChestBase(SpawnPoint.X + 200.0f, 0.0f, GroundZ);
+
+	// 宝箱两态并排：同尺寸、同底座，差别全在"盖有没有掀开、有没有光"。
+	ARVChest* SealedShot = World->SpawnActor<ARVChest>(
+		ARVChest::StaticClass(), ChestBase, FRotator::ZeroRotator, ShootParams);
+	if (SealedShot)
+	{
+		SealedShot->InitChest(12, 8);
+	}
+	ARVChest* OpenedShot = World->SpawnActor<ARVChest>(
+		ARVChest::StaticClass(), ChestBase + FVector(260.0f, 0.0f, 0.0f),
+		FRotator::ZeroRotator, ShootParams);
+	if (OpenedShot)
+	{
+		OpenedShot->InitChest(5, 0);
+		OpenedShot->Open();
+	}
+
+	// 商店：买掉一格留作"已售"，一张图里同时有货/缺货。
+	ARVShop* ShopShot = World->SpawnActor<ARVShop>(
+		ARVShop::StaticClass(), ChestBase + FVector(660.0f, 0.0f, 0.0f),
+		FRotator::ZeroRotator, ShootParams);
+	if (ShopShot)
+	{
+		Progression->AddRunCells(50);
+		ShopShot->BuyIndex(0, Progression, Player);
+	}
+
+	// 三张图各拍一件：用可见性切换把别的物件关掉。
+	// 空间上挪开是不行的 —— 起点房只有 1400uu，三件摆开必然有两件挤进同一机位。
+	DamageNumbers.Reset();
+	Player->SetActorHiddenInGame(true);   // 图鉴里不放一个站着不动的角色
+	bCameraFollow = false;
+
+	auto ShowOnly = [](AActor* A, bool bShow)
+	{
+		if (IsValid(A))
+		{
+			A->SetActorHiddenInGame(!bShow);
+		}
+	};
+	// 图鉴期间把枢纽台也关掉：起点房第 5/10 格就是两座 altar，会和宝箱/商店摆在同一屏。
+	for (ARVAltar* Altar : Altars)
+	{
+		ShowOnly(Altar, false);
+	}
+	ShowOnly(ShopShot, false);
+
+	UE_LOG(LogRV, Display, TEXT("[RVB7] shot actors: chest=%d/%d shop=%d"),
+		SealedShot ? 1 : 0, OpenedShot ? 1 : 0, ShopShot ? 1 : 0);
+
+	// 机位一律从**物件自己的 Actor 位置**推出来。之前商店用的是 "SpawnPoint.X + 860"，
+	// 和 SpawnActor 的落点各算一遍，两边一旦有偏差（本次就偏了），镜头就对着空气。
+	// 图鉴机位必须以物件为准，不是以推导出来的预期坐标为准。
+	const FVector ShopLoc = IsValid(ShopShot)
+		? ShopShot->GetActorLocation()
+		: ChestBase + FVector(660.0f, 0.0f, 0.0f);
+	const FVector PortalLoc = IsValid(Portal) ? Portal->GetActorLocation() : FVector::ZeroVector;
+
+	UE_LOG(LogRV, Display,
+		TEXT("[RVB7] focus src: shelfBase=%s shop=%s portal=%s spawn=%s"),
+		*ChestBase.ToString(), *ShopLoc.ToString(), *PortalLoc.ToString(), *SpawnPoint.ToString());
+
+	// 传送门零件位置也打出来：截图里门中间有一根灰色竖条，要确认它是门的部件还是前景装饰。
+	if (IsValid(Portal))
+	{
+		TArray<UPrimitiveComponent*> PortalParts;
+		Portal->GetComponents<UPrimitiveComponent>(PortalParts);
+		for (UPrimitiveComponent* Part : PortalParts)
+		{
+			UE_LOG(LogRV, Display, TEXT("[RVB7]   portal part %-12s world=%s scale=%s vis=%d"),
+				*Part->GetName(),
+				*Part->GetComponentLocation().ToCompactString(),
+				*Part->GetRelativeScale3D().ToCompactString(),
+				Part->IsVisible() ? 1 : 0);
+		}
+	}
+
+	CamFocus = ChestBase + FVector(130.0f, 0.0f, 72.0f);
+	if (PixelRig)
+	{
+		PixelRig->SetFocusPoint(CamFocus);
+		PixelRig->SnapToFocus();
+	}
+
+	// 时序：**切可见性和截图必须分两步**。SetActorHiddenInGame 要靠下一帧的渲染状态更新，
+	// 同一帧里隐藏完立刻 RequestShot，抓到的还是旧状态（第一版第二张图里宝箱就是没藏掉）。
+	// 所以每段都留 0.7s：切状态 → 等渲染 → 拍。
+
+	// 1) 宝箱两态（封印 / 已开）
+	ShowOnly(SealedShot, true);
+	ShowOnly(OpenedShot, true);
+	FTimerHandle HChest;
+	GetWorldTimerManager().SetTimer(HChest, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		RequestShot(TEXT("B7_Chest"));
+	}), 0.5f, false);
+
+	// 2) 商店（三格货架，最左一格已售）
+	FTimerHandle HShopSwitch;
+	GetWorldTimerManager().SetTimer(HShopSwitch, FTimerDelegate::CreateWeakLambda(this,
+		[this, SealedShot, OpenedShot, ShopShot, ShopLoc, ShowOnly]()
+		{
+			ShowOnly(SealedShot, false);
+			ShowOnly(OpenedShot, false);
+			ShowOnly(ShopShot, true);
+			// 44uu ≈ 台面(71uu)的一半稍上：把整个货架摆在画面正中。
+			const FVector Focus = ShopLoc + FVector(0.0f, 0.0f, 44.0f);
+			CamFocus = Focus;
+			UE_LOG(LogRV, Display, TEXT("[RVB7] shop shot focus=%s"), *Focus.ToCompactString());
+			if (PixelRig)
+			{
+				PixelRig->SetFocusPoint(Focus);
+				PixelRig->SnapToFocus();
+			}
+		}), 0.7f, false);
+
+	FTimerHandle HShop;
+	GetWorldTimerManager().SetTimer(HShop, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		RequestShot(TEXT("B7_Shop"));
+	}), 1.3f, false);
+
+	// 3) 终点房的传送门（真实关卡里的那个，带玩家站在门前）
+	FTimerHandle HPortalSwitch;
+	GetWorldTimerManager().SetTimer(HPortalSwitch, FTimerDelegate::CreateWeakLambda(this,
+		[this, ShopShot, ShowOnly]()
+		{
+			ARVPlayerChar* P = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+			if (!Portal || !P || !P->Move)
+			{
+				return;
+			}
+			ShowOnly(ShopShot, false);
+			P->SetActorHiddenInGame(false);
+			const FVector PL = Portal->GetActorLocation();
+			// 站在门的**左侧**、面朝右：+190 会把它推进终点房的右侧墙里（上一版图里就只剩
+			// 一个卡在墙缝里的青色小点）。而且在门前观感上"人看成门"也比"门看成人"顺。
+			P->Move->ResetState(PL + FVector(-160.0f, 0.0f, 100.0f));
+			P->Move->SetFacing(1);
+			CamFocus = PL + FVector(0.0f, 0.0f, 96.0f);
+			UE_LOG(LogRV, Display, TEXT("[RVB7] portal shot focus=%s player=%s"),
+				*CamFocus.ToCompactString(), *P->GetActorLocation().ToCompactString());
+			if (PixelRig)
+			{
+				PixelRig->SetFocusPoint(CamFocus);
+				PixelRig->SnapToFocus();
+			}
+		}), 1.5f, false);
+
+	FTimerHandle HPortal;
+	GetWorldTimerManager().SetTimer(HPortal, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		RequestShot(TEXT("B7_Portal"));
+	}), 2.1f, false);
+
+	ProbeSummary = FString::Printf(TEXT("B7 probe pass=%d fail=%d"), ProbePass, ProbeFail);
+	if (ProbeFail == 0)
+	{
+		UE_LOG(LogRV, Display, TEXT("RVPROBE_B7_OK pass=%d"), ProbePass);
+	}
+	else
+	{
+		UE_LOG(LogRV, Error, TEXT("RVPROBE_B7_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
 	}
 }
 

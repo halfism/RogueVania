@@ -14,6 +14,9 @@ class ARVProjectile;
 class ARVFxPool;
 class ARVPickup;
 class ARVAltar;
+class ARVChest;
+class ARVShop;
+class ARVPortal;
 class URVProgression;
 
 UCLASS()
@@ -62,6 +65,10 @@ public:
 	int32 GetEnemyCount() const { return Enemies.Num(); }
 	/** HUD 画敌人头顶血条用（只读）。 */
 	const TArray<TObjectPtr<ARVEnemy>>& GetEnemies() const { return Enemies; }
+
+	/** HUD 底部那行交互提示（内容由物件自己给）。 */
+	const FString& GetPromptText() const { return PromptText; }
+	FLinearColor GetPromptColor() const { return PromptColor; }
 
 	/** 远程敌人出手时调它生成一颗飞行体（由 GameMode 统一持有，方便探针步进）。 */
 	ARVProjectile* SpawnProjectile(const FVector& Start, const FVector& Velocity, float Damage,
@@ -130,6 +137,12 @@ protected:
 	void RunM3Probe();
 	void RunM4Probe();
 	void RunM5Probe();
+	/** B7 前的手感体检：连跑 3 局，量细胞供给 / 价格 / 解锁所需局数。 */
+	void RunBalanceProbe();
+	/** 体检截图前 0.3s 的摆拍：在玩家前方撒几颗细胞（截图时才看得出来"刚打死一只"）。 */
+	void PosePlaytestShot();
+	/** B7 验收：宝箱 / 商店 / 传送门的三件套 + 四件并排图鉴机位。 */
+	void RunB7Probe();
 	void TakeShot();
 	void DoQuit();
 
@@ -200,6 +213,31 @@ protected:
 	/** HUD 提示用：玩家当前站在哪座台前。 */
 	UPROPERTY(Transient)
 	TObjectPtr<ARVAltar> PromptAltar;
+
+	// ---------------------------------------------------------------- B7 经济物件
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ARVChest>> Chests;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ARVShop>> Shops;
+
+	/** 终点传送门：走进去就通关（替代"走出右边缘 40uu"这条看不见的墙）。 */
+	UPROPERTY(Transient)
+	TObjectPtr<ARVPortal> Portal;
+
+	/**
+	 * HUD 底部那一行由物件自己给（"F OPEN" / "F UNSEAL 8" / "F FULL HEAL 15"）。
+	 * 空串 = 不画。颜色也由物件决定：买得起金、买不起暗红。
+	 */
+	FString PromptText;
+	FLinearColor PromptColor = FLinearColor(1.0f, 0.86f, 0.5f);
+
+	/** B7 探针用：三件物件的数量与状态。 */
+	int32 GetChestCount() const;
+	int32 GetShopCount() const;
+	ARVPortal* GetPortal() const { return Portal; }
+	/** 在直通房/终点房摆放宝箱、商店与传送门（按布局种子确定性）。 */
+	void SpawnProps(int32 Seed);
 
 	/** 死亡后的重生延时（真实秒）。给玩家看一眼"我丢了几个细胞"。 */
 	static constexpr float RespawnDelay = 0.9f;
