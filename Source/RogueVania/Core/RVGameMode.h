@@ -143,6 +143,8 @@ protected:
 	void PosePlaytestShot();
 	/** B7 验收：宝箱 / 商店 / 传送门的三件套 + 四件并排图鉴机位。 */
 	void RunB7Probe();
+	/** M6 验收：房间类型 / 竖井支线 / 单向薄板（含真实起跳与下穿的物理实测）。 */
+	void RunM6Probe();
 	void TakeShot();
 	void DoQuit();
 

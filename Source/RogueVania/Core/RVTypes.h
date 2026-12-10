@@ -20,6 +20,7 @@ struct FRVInputState
 	bool bJumpHeld = false;    // 按住（可变跳跃高度要用）
 	bool bJumpPressed = false; // 按下沿
 	bool bRollPressed = false; // 按下沿
+	bool bDownHeld = false;    // 按住下：站在单向薄板上按 下+跳 会从缝里漏下去
 
 	void ClearEdges()
 	{

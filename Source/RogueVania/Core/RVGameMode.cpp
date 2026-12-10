@@ -127,7 +127,8 @@ void ARVGameMode::BeginPlay()
 	// 它同样要关掉自动通关/死亡计时，否则探针自己搬运玩家时会被 Tick 抢着结算。
 	const bool bBalance = FParse::Param(FCommandLine::Get(), TEXT("rvbalance"));
 	const bool bB7Probe = FParse::Param(FCommandLine::Get(), TEXT("rvb7probe"));
-	bM5Mode = bM5Probe || bBalance || bB7Probe;
+	const bool bM6Probe = FParse::Param(FCommandLine::Get(), TEXT("rvm6probe"));
+	bM5Mode = bM5Probe || bBalance || bB7Probe || bM6Probe;
 
 	// 经济/存档。探针必须写独立的槽 —— 绝不能让一次验收把玩家真实存档冲掉。
 	// -rvsave=<槽名> 是给手动调试用的第三档。
@@ -140,7 +141,8 @@ void ARVGameMode::BeginPlay()
 		}
 		else
 		{
-			Progression->Init((bM5Probe || bBalance) ? FString(URVSaveGame::ProbeSlot) : FString(URVSaveGame::DefaultSlot));
+			Progression->Init((bM5Probe || bBalance || bB7Probe || bM6Probe)
+				? FString(URVSaveGame::ProbeSlot) : FString(URVSaveGame::DefaultSlot));
 		}
 	}
 
@@ -234,6 +236,15 @@ void ARVGameMode::BeginPlay()
 			FTimerHandle HQuit;
 			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunB7Probe, 0.45f, false);
 			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.2f, false);
+		}
+		else if (bM6Probe)
+		{
+			// M6：房间类型 / 竖井支线 / 单向薄板。探针里含真实起跳与下穿，需要几帧落稳。
+			ShotName = TEXT("M6_Branch");
+			FTimerHandle HProbe;
+			FTimerHandle HQuit;
+			GetWorldTimerManager().SetTimer(HProbe, this, &ARVGameMode::RunM6Probe, 0.45f, false);
+			GetWorldTimerManager().SetTimer(HQuit, this, &ARVGameMode::DoQuit, 3.0f, false);
 		}
 		return;
 	}
@@ -738,7 +749,11 @@ void ARVGameMode::SpawnEnemies(int32 Seed)
 			continue;
 		}
 		const FRVRoomChunk& Chunk = Library[Room.ChunkIndex];
-		if (Chunk.Tag != TEXT("straight") || Chunk.Width < 6)
+
+		// fork 房也算战斗房：它只是多了一条通往壁龛的梯子，地面照样是平的。
+		// 漏掉它的话一局少一间能打的房，`-rvbalance` 的细胞供给会掉到 17/局（实测）。
+		const bool bCombatRoom = (Chunk.Tag == TEXT("straight") || Chunk.Tag == TEXT("fork"));
+		if (!bCombatRoom || Chunk.Width < 6)
 		{
 			continue;
 		}
@@ -1024,6 +1039,40 @@ void ARVGameMode::SpawnProps(int32 Seed)
 				Portal = World->SpawnActor<ARVPortal>(
 					ARVPortal::StaticClass(), Location, FRotator::ZeroRotator, Params);
 			}
+		}
+	}
+
+	// 支线壁龛里的奖励（M6）：爬上去才有。主线那两只宝箱/商店照样还在 —— 支线是加餐，不是替代，
+	// 所以"上不上"不会变成"不上去这局就亏了"。
+	for (const FRVRoomPlacement& Branch : Layout.Branches)
+	{
+		if (!Library.IsValidIndex(Branch.ChunkIndex))
+		{
+			continue;
+		}
+		const FRVRoomChunk& Vault = Library[Branch.ChunkIndex];
+
+		// 壁龛地板是最后一行薄板，站立面 = 它的顶面 = (Origin.Y + 1) * CELL。
+		const FVector Location(
+			(Branch.Origin.X + Vault.Width * 0.5f) * RV_CELL_SIZE,
+			0.0f,
+			(Branch.Origin.Y + 1) * RV_CELL_SIZE);
+
+		if (Vault.Tag == TEXT("vault_shop"))
+		{
+			if (ARVShop* Shop = World->SpawnActor<ARVShop>(
+				ARVShop::StaticClass(), Location, FRotator::ZeroRotator, Params))
+			{
+				Shops.Add(Shop);
+			}
+		}
+		else if (ARVChest* Chest = World->SpawnActor<ARVChest>(
+			ARVChest::StaticClass(), Location, FRotator::ZeroRotator, Params))
+		{
+			// 壁龛里的箱子**一律是封印箱**：12 颗细胞、8 个开锁费。
+			// 普通箱（4~6 颗）不值得玩家专门爬一趟梯子。
+			Chest->InitChest(12, 8);
+			Chests.Add(Chest);
 		}
 	}
 
@@ -2379,9 +2428,52 @@ void ARVGameMode::RunM3Probe()
 			TEXT("deco-no-collision"),
 			FString::Printf(TEXT("decos=%d"), LevelBuilder->GetDecoCount()));
 
-		// B3 之前这个种子就是 122 个 box。装饰/门框/视差都不进 Boxes，所以数字必须一字不差。
-		Check(Instances == 122, TEXT("terrain-box-count-unchanged"),
-			FString::Printf(TEXT("%d boxes (baseline 122)"), Instances));
+		// "装饰/门框/视差都不进 Boxes" 这条性质，过去是写死 122 来守的 ——
+		// 但一加房间块这个数就变（M6 加了 fork + vault 变成 138），每次改布局改基线等于假绿。
+		// 改成用**同一套分行合并规则**从布局独立算一遍期望值：多一个 box、少一个 box 都会红，
+		// 而且装饰件无论怎么加都不会影响它。
+		auto CountMergedBoxes = [](const FRVRoomChunk& Chunk)
+		{
+			int32 Count = 0;
+			for (int32 Y = 0; Y < Chunk.Height; ++Y)
+			{
+				int32 X = 0;
+				while (X < Chunk.Width)
+				{
+					const uint8 Cell = Chunk.CellAt(X, Y);
+					if (Cell != static_cast<uint8>(ERVCell::Solid)
+						&& Cell != static_cast<uint8>(ERVCell::Platform))
+					{
+						++X;
+						continue;
+					}
+					while (X < Chunk.Width && Chunk.CellAt(X, Y) == Cell)
+					{
+						++X;
+					}
+					++Count;
+				}
+			}
+			return Count;
+		};
+
+		int32 ExpectedBoxes = 0;
+		auto Accumulate = [&ExpectedBoxes, &CountMergedBoxes](const TArray<FRVRoomPlacement>& List)
+		{
+			for (const FRVRoomPlacement& Room : List)
+			{
+				if (RVRoomLibrary::Chunks().IsValidIndex(Room.ChunkIndex))
+				{
+					ExpectedBoxes += CountMergedBoxes(RVRoomLibrary::Chunks()[Room.ChunkIndex]);
+				}
+			}
+		};
+		Accumulate(Layout.Rooms);
+		Accumulate(Layout.Branches);
+
+		Check(Instances == ExpectedBoxes, TEXT("terrain-box-count-unchanged"),
+			FString::Printf(TEXT("%d boxes (expected %d from %d rooms + %d branches)"),
+				Instances, ExpectedBoxes, Layout.Rooms.Num(), Layout.Branches.Num()));
 
 		Check(LevelBuilder->GetParallaxLayerCount() == 2
 				&& FMath::IsNearlyEqual(LevelBuilder->GetParallaxFactor(0), 0.75f)
@@ -3842,6 +3934,311 @@ void ARVGameMode::RunB7Probe()
 	{
 		UE_LOG(LogRV, Error, TEXT("RVPROBE_B7_FAIL pass=%d fail=%d"), ProbePass, ProbeFail);
 	}
+}
+
+void ARVGameMode::RunM6Probe()
+{
+	ProbePass = 0;
+	ProbeFail = 0;
+
+	auto Check = [this](bool bOk, const FString& Name, const FString& Detail)
+	{
+		if (bOk)
+		{
+			++ProbePass;
+			UE_LOG(LogRV, Display, TEXT("[RVM6] PASS %s  %s"), *Name, *Detail);
+		}
+		else
+		{
+			++ProbeFail;
+			UE_LOG(LogRV, Error, TEXT("[RVM6] FAIL %s  %s"), *Name, *Detail);
+		}
+	};
+
+	const TArray<FRVRoomChunk>& Library = RVRoomLibrary::Chunks();
+	UWorld* World = GetWorld();
+	ARVPlayerChar* Player = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0));
+
+	// ---- 1. 房间库自检（含"支线壁龛可以没有门"这条新例外）----
+	TArray<FString> Problems;
+	RVRoomLibrary::Validate(Problems);
+	Check(Problems.Num() == 0, TEXT("room-library-valid"),
+		Problems.Num() == 0 ? FString::Printf(TEXT("%d chunks"), Library.Num())
+			: FString::Printf(TEXT("%d problems: %s"), Problems.Num(), *Problems[0]));
+
+	// ---- 2. 主链里必须有一间带天花板洞的 fork ----
+	int32 ForkRoom = INDEX_NONE;
+	FRVShaft Shaft;
+	for (int32 i = 0; i < Layout.Rooms.Num(); ++i)
+	{
+		const FRVRoomChunk& Chunk = Library[Layout.Rooms[i].ChunkIndex];
+		if (Chunk.Tag == TEXT("fork") && Chunk.Shafts.Num() > 0)
+		{
+			ForkRoom = i;
+			Shaft = Chunk.Shafts[0];
+			break;
+		}
+	}
+	Check(ForkRoom != INDEX_NONE, TEXT("fork-room-present"),
+		FString::Printf(TEXT("rooms=%d fork=%d"), Layout.Rooms.Num(), ForkRoom));
+
+	// ---- 3. 支线挂上去了，且原点正好压在宿主天花板那一行 ----
+	bool bAligned = false;
+	FString AlignDetail = TEXT("no branch");
+	if (Layout.BranchLinks.Num() == 1 && Layout.Branches.Num() == 1 && ForkRoom != INDEX_NONE)
+	{
+		const FRVLevelLayout& L = Layout;
+		const FRVRoomPlacement& HostRoom = L.Rooms[L.BranchLinks[0].HostRoom];
+		const FRVRoomChunk& Host = Library[HostRoom.ChunkIndex];
+		const FRVRoomPlacement& Branch = L.Branches[L.BranchLinks[0].BranchIndex];
+		bAligned = L.BranchLinks[0].HostRoom == ForkRoom
+			&& Branch.Origin.Y == HostRoom.Origin.Y + Host.Height - 1;
+		AlignDetail = FString::Printf(TEXT("host=%d branch=(%d,%d) hostTop=%d"),
+			L.BranchLinks[0].HostRoom, Branch.Origin.X, Branch.Origin.Y, HostRoom.Origin.Y + Host.Height - 1);
+	}
+	Check(Layout.Branches.Num() == 1 && bAligned, TEXT("branch-attached"), AlignDetail);
+
+	// ---- 4. 整个布局过 Validate：门对齐 + 支线覆盖洞口 + 可攀性（按跳跃参数真跑 BFS）----
+	FString Error;
+	const bool bValid = RVLevelGenerator::Validate(Layout, Error);
+	Check(bValid, TEXT("layout-valid"), bValid ? TEXT("ok") : Error);
+
+	// ---- 5. 支线里不许刷怪（它是奖励房，不是战场）----
+	int32 EnemiesInBranch = 0;
+	FBox BranchBox(ForceInit);
+	if (Layout.Branches.Num() == 1)
+	{
+		const FRVRoomPlacement& Branch = Layout.Branches[0];
+		const FRVRoomChunk& Vault = Library[Branch.ChunkIndex];
+		BranchBox = FBox(
+			FVector(Branch.Origin.X * RV_CELL_SIZE, -200.0f, Branch.Origin.Y * RV_CELL_SIZE),
+			FVector((Branch.Origin.X + Vault.Width) * RV_CELL_SIZE, 200.0f,
+				(Branch.Origin.Y + Vault.Height) * RV_CELL_SIZE));
+		for (const ARVEnemy* Enemy : Enemies)
+		{
+			if (IsValid(Enemy) && BranchBox.IsInsideOrOn(Enemy->GetActorLocation()))
+			{
+				++EnemiesInBranch;
+			}
+		}
+	}
+	Check(EnemiesInBranch == 0, TEXT("branch-has-no-enemy"),
+		FString::Printf(TEXT("%d enemies inside branch"), EnemiesInBranch));
+
+	// ---- 6. 支线里必须有奖励（宝箱或商店）----
+	int32 PropsInBranch = 0;
+	FString PropKind = TEXT("none");
+	if (Layout.Branches.Num() == 1)
+	{
+		for (const ARVChest* Chest : Chests)
+		{
+			if (IsValid(Chest) && BranchBox.IsInsideOrOn(Chest->GetActorLocation()))
+			{
+				++PropsInBranch;
+				PropKind = TEXT("chest");
+			}
+		}
+		for (const ARVShop* Shop : Shops)
+		{
+			if (IsValid(Shop) && BranchBox.IsInsideOrOn(Shop->GetActorLocation()))
+			{
+				++PropsInBranch;
+				PropKind = TEXT("shop");
+			}
+		}
+	}
+	Check(PropsInBranch > 0, TEXT("branch-has-reward"),
+		FString::Printf(TEXT("%d props (%s)"), PropsInBranch, *PropKind));
+
+	// ---- 7. 单向薄板：数量 + 两段真实物理 ----
+	const int32 OneWay = LevelBuilder ? LevelBuilder->GetOneWayCount() : 0;
+	Check(OneWay > 0, TEXT("oneway-platforms-built"), FString::Printf(TEXT("%d plates"), OneWay));
+
+	if (Player && Player->Move && Layout.Branches.Num() == 1 && ForkRoom != INDEX_NONE)
+	{
+		URVMovementComponent* PM = Player->Move;
+		const float Dt = 1.0f / 120.0f;
+		Player->bSimulatedInput = true;
+		PM->SetSimulatedExternal(true);
+		bHitStopEnabled = false;
+
+		const FRVRoomPlacement& HostRoom = Layout.Rooms[ForkRoom];
+		const FRVRoomPlacement& Branch = Layout.Branches[0];
+		const FRVRoomChunk& Vault = Library[Branch.ChunkIndex];
+		const float ShelfZ = (Branch.Origin.Y + 1) * RV_CELL_SIZE;   // 壁龛地板顶面
+
+		// 7a. 从壁龛内部往下掉：必须被薄板接住（而不是穿过去掉回主房）
+		const float CenterX = (Branch.Origin.X + Vault.Width * 0.5f) * RV_CELL_SIZE;
+		PM->ResetState(FVector(CenterX, 0.0f, ShelfZ + 240.0f));
+		PM->SimulateSteps(90, Dt, FRVInputState());
+		const float LandedZ = Player->GetActorLocation().Z;
+		const bool bCaught = PM->IsOnGround() && PM->IsOnOneWay()
+			&& FMath::Abs(LandedZ - (ShelfZ + 100.0f)) < 8.0f;
+		Check(bCaught, TEXT("oneway-catches-fall"),
+			FString::Printf(TEXT("z=%.1f shelf=%.1f onGround=%d oneway=%d"),
+				LandedZ, ShelfZ, PM->IsOnGround() ? 1 : 0, PM->IsOnOneWay() ? 1 : 0));
+
+		// 7b. 站在薄板上按 下+跳：必须漏下去（否则进了壁龛就出不来）
+		FRVInputState Drop;
+		Drop.bDownHeld = true;
+		Drop.bJumpPressed = true;
+		PM->SetInput(Drop);
+		PM->StepFixed(Dt);
+		FRVInputState Fall;
+		Fall.bDownHeld = true;
+		PM->SimulateSteps(48, Dt, Fall);
+		const float AfterDropZ = Player->GetActorLocation().Z;
+		// 判据是"离开了壁龛地板"，不是"掉到底" —— 正下方就是主房里那级最高台阶（薄板），
+		// 漏下去 100uu 就会停在那儿，正好证明"能下来且下面接得住"。
+		Check(AfterDropZ <= LandedZ - 50.0f, TEXT("oneway-drop-through"),
+			FString::Printf(TEXT("z %.1f -> %.1f (shelf %.1f)"), LandedZ, AfterDropZ, ShelfZ));
+
+		// 7c. 从梯子最高一级起跳，必须真的能进壁龛 —— 这是"支线可玩"的最终判据。
+		const FRVRoomChunk& Host = Library[HostRoom.ChunkIndex];
+		int32 TopRow = INDEX_NONE;
+		float TopX = 0.0f;
+		for (int32 Y = Host.Height - 1; Y >= 0 && TopRow == INDEX_NONE; --Y)
+		{
+			for (int32 X = Shaft.X; X < Shaft.X + Shaft.Width; ++X)
+			{
+				if (Host.CellAt(X, Y) == static_cast<uint8>(ERVCell::Platform))
+				{
+					TopRow = Y;
+					TopX = (HostRoom.Origin.X + X + 0.5f) * RV_CELL_SIZE;
+					break;
+				}
+			}
+		}
+
+		if (TopRow != INDEX_NONE)
+		{
+			const float TopFootZ = (HostRoom.Origin.Y + TopRow + 1) * RV_CELL_SIZE;
+			PM->ResetState(FVector(TopX, 0.0f, TopFootZ + 100.0f));
+			PM->SimulateSteps(20, Dt, FRVInputState());   // 先站稳
+
+			FRVInputState Jump;
+			Jump.bJumpHeld = true;
+			Jump.bJumpPressed = true;
+			PM->SetInput(Jump);
+			PM->StepFixed(Dt);
+			// 边沿只在第一步有效：不清掉的话后面 70 步会每步都重新触发一次跳跃。
+			Jump.bJumpPressed = false;
+			PM->SimulateSteps(70, Dt, Jump);
+			const float ClimbZ = Player->GetActorLocation().Z;
+			Check(PM->IsOnOneWay() && FMath::Abs(ClimbZ - (ShelfZ + 100.0f)) < 8.0f,
+				TEXT("jump-into-vault"),
+				FString::Printf(TEXT("from foot %.0f -> z %.1f (shelf %.0f)"), TopFootZ, ClimbZ, ShelfZ));
+		}
+		else
+		{
+			Check(false, TEXT("jump-into-vault"), TEXT("no platform under shaft"));
+		}
+	}
+	else
+	{
+		Check(false, TEXT("oneway-catches-fall"), TEXT("no player"));
+		Check(false, TEXT("oneway-drop-through"), TEXT("no player"));
+		Check(false, TEXT("jump-into-vault"), TEXT("no player"));
+	}
+
+	// ---- 8. 50 局：每局都必须有支线，且整份布局过校验 ----
+	int32 BadLayouts = 0;
+	int32 NoBranch = 0;
+	FString FirstBad;
+	for (int32 i = 0; i < 50; ++i)
+	{
+		const int32 Seed = 7300 + i;
+		const FRVLevelLayout L = RVLevelGenerator::Generate(Seed, 8);
+		FString LError;
+		if (!RVLevelGenerator::Validate(L, LError))
+		{
+			++BadLayouts;
+			if (FirstBad.IsEmpty())
+			{
+				FirstBad = FString::Printf(TEXT("seed %d: %s"), Seed, *LError);
+			}
+		}
+		if (L.Branches.Num() == 0)
+		{
+			++NoBranch;
+		}
+	}
+	Check(BadLayouts == 0, TEXT("50-seeds-valid"),
+		BadLayouts == 0 ? TEXT("all ok") : FirstBad);
+	Check(NoBranch == 0, TEXT("50-seeds-have-branch"),
+		FString::Printf(TEXT("%d/%d without branch"), NoBranch, 50));
+
+	// ---- 9. 图鉴机位：一屏装不下"房间 + 壁龛"（竖直 1080uu vs 1400uu），所以拍两张 ----
+	bCameraFollow = false;
+	if (ForkRoom != INDEX_NONE)
+	{
+		const FRVRoomPlacement& HostRoom = Layout.Rooms[ForkRoom];
+		const FRVRoomChunk& Host = Library[HostRoom.ChunkIndex];
+		CamFocus = FVector(
+			(HostRoom.Origin.X + Host.Width * 0.5f) * RV_CELL_SIZE,
+			0.0f,
+			(HostRoom.Origin.Y + Host.Height * 0.5f) * RV_CELL_SIZE + 60.0f);
+		if (PixelRig)
+		{
+			PixelRig->SetFocusPoint(CamFocus);
+		}
+		if (Player)
+		{
+			// 站在梯子中段，面朝右 —— 让"一串交错薄板"成为画面主体。
+			Player->Move->ResetState(FVector(
+				(HostRoom.Origin.X + 4.5f) * RV_CELL_SIZE, 0.0f,
+				(HostRoom.Origin.Y + 5.0f) * RV_CELL_SIZE + 100.0f));
+			Player->Move->SetFacing(1);
+		}
+	}
+
+	// 第一张：支线入口（主房里的薄板梯子 + 头顶洞口）
+	FTimerHandle HShotLadder;
+	GetWorldTimerManager().SetTimer(HShotLadder, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		RequestShot(TEXT("M6_Branch"));
+	}), 0.7f, false);
+
+	// 第二张：壁龛内部（箱子 + 脚下那行单向薄板 + 洞口）。机位和站位分两步改，
+	// 和 B7 一样：同帧改完立刻拍，抓到的还是上一帧的渲染状态。
+	if (ForkRoom != INDEX_NONE && Layout.Branches.Num() == 1)
+	{
+		const FRVRoomPlacement& Branch = Layout.Branches[0];
+		const FRVRoomChunk& Vault = Library[Branch.ChunkIndex];
+
+		FTimerHandle HMove;
+		GetWorldTimerManager().SetTimer(HMove, FTimerDelegate::CreateWeakLambda(this,
+			[this, Branch, Vault]()
+		{
+			CamFocus = FVector(
+				(Branch.Origin.X + Vault.Width * 0.5f) * RV_CELL_SIZE,
+				0.0f,
+				(Branch.Origin.Y + 3.0f) * RV_CELL_SIZE);
+			if (PixelRig)
+			{
+				PixelRig->SetFocusPoint(CamFocus);
+			}
+			// 站在箱子左边一格半：太靠中间会和箱子叠在一起（116uu 宽的箱体比想象中占地方）。
+			if (ARVPlayerChar* P = Cast<ARVPlayerChar>(UGameplayStatics::GetPlayerPawn(this, 0)))
+			{
+				P->Move->ResetState(FVector(
+					(Branch.Origin.X + Vault.Width * 0.5f) * RV_CELL_SIZE - 150.0f,
+					0.0f,
+					(Branch.Origin.Y + 2.0f) * RV_CELL_SIZE));
+				P->Move->SetFacing(1);
+			}
+		}), 1.1f, false);
+
+		FTimerHandle HShotVault;
+		GetWorldTimerManager().SetTimer(HShotVault, FTimerDelegate::CreateWeakLambda(this, [this]()
+		{
+			RequestShot(TEXT("M6_Vault"));
+		}), 1.6f, false);
+	}
+
+	ProbeSummary = FString::Printf(TEXT("RVPROBE_M6_%s pass=%d fail=%d"),
+		ProbeFail == 0 ? TEXT("OK") : TEXT("FAIL"), ProbePass, ProbeFail);
+	UE_LOG(LogRV, Display, TEXT("[RVM6] %s"), *ProbeSummary);
 }
 
 void ARVGameMode::TakeShot()

@@ -44,8 +44,21 @@ struct FRVDoorway
 };
 
 /**
+ * 天花板上的洞（M6）。主房里的一串薄板梯子爬到洞口，上去就是挂在头顶的支线房。
+ *
+ * 用 ASCII 顶行的 '^' 标记，连续同符号的一段合成一个洞。洞本身**不算门**：
+ * 没有左右门那种"两块房间对齐门高度"的语义，它只表示"头顶这 2~4 格是通的"。
+ */
+struct FRVShaft
+{
+	/** 洞最左一列（房间本地格）。 */
+	int32 X = 0;
+	int32 Width = 2;
+};
+
+/**
  * 一个手工房间块。用 ASCII 地图描述：
- *   '#' 实心  '-' 薄板  '.' 空  '<' 左侧门洞  '>' 右侧门洞
+ *   '#' 实心  '-' 薄板（单向）  '.' 空  '<' 左侧门洞  '>' 右侧门洞  '^' 天花板洞
  *   装饰（只画不挡）：'p' 管道  'r' 碎石  'f' 火把  'c' 锁链
  * 行从上到下，列从左到右；内部统一转成「Y 从底部数起」的数组。
  *
@@ -54,11 +67,12 @@ struct FRVDoorway
 struct FRVRoomChunk
 {
 	FName Id;
-	FString Tag;        // start / straight / end / treasure / shop
+	FString Tag;        // start / straight / fork / treasure / shop / vault / end
 	int32 Width = 0;
 	int32 Height = 0;
 	TArray<uint8> Cells;
 	TArray<FRVDoorway> Doors;
+	TArray<FRVShaft> Shafts;
 	TArray<FRVDecoration> Decorations;
 
 	uint8 CellAt(int32 X, int32 Y) const
@@ -96,10 +110,27 @@ struct FRVRoomPlacement
 	FIntPoint Origin = FIntPoint::ZeroValue;   // 左下角，单位：格
 };
 
+/** 支线房挂在主房的哪一格洞口上（生成器与探针共用，避免两边各推一遍）。 */
+struct FRVBranchLink
+{
+	/** 主房在 `Rooms` 里的下标。 */
+	int32 HostRoom = 0;
+	/** 支线房在 `Branches` 里的下标。 */
+	int32 BranchIndex = 0;
+};
+
 struct FRVLevelLayout
 {
 	int32 Seed = 0;
 	TArray<FRVRoomPlacement> Rooms;
+	/**
+	 * 支线房（M6）。**故意和 `Rooms` 分开**：
+	 * Rooms 仍然是"起点→…→终点"一条左右串联的链，所有按 index 取首尾的逻辑
+	 * （出生点、刷怪、传送门、探针）都不必改；支线只在这里单独列一份。
+	 */
+	TArray<FRVRoomPlacement> Branches;
+	/** 支线 ↔ 主房的挂接关系，生成器填、探针与刷物件都读它。 */
+	TArray<FRVBranchLink> BranchLinks;
 	FIntPoint Min = FIntPoint::ZeroValue;
 	FIntPoint Max = FIntPoint::ZeroValue;
 	FVector PlayerStart = FVector::ZeroVector;
@@ -107,3 +138,4 @@ struct FRVLevelLayout
 	/** 布局指纹，用来判断「同一种子是否生成完全一致」。 */
 	uint32 HashLayout() const;
 };
+

@@ -41,6 +41,8 @@ public:
 	int32 GetDecoCount() const { return Decos.Num(); }
 	int32 GetGlowCount() const { return Glows.Num(); }
 	int32 GetParallaxLayerCount() const { return ParallaxLayers.Num(); }
+	/** 单向薄板数量（M6）。探针用它确认"薄板确实退出了 Pawn 通道"。 */
+	int32 GetOneWayCount() const { return OneWayCount; }
 	float GetParallaxFactor(int32 Index) const;
 	/** 所有装饰/门框 actor 都必须是无碰撞。 */
 	bool AllDecosNoCollision() const;
@@ -50,7 +52,8 @@ public:
 	float Depth = 240.0f;
 
 private:
-	void AddBox(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID);
+	void AddBox(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID,
+		bool bOneWay = false);
 	void AddDeco(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID,
 		AActor* Parent = nullptr);
 	/** 加色光晕：一块正对相机的薄板，材质自己算径向衰减。不进 Decos（探针按无碰撞统计装饰）。 */
@@ -72,6 +75,8 @@ private:
 	/** 加色光晕板（无碰撞，不参与装饰统计）。 */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AActor>> Glows;
+
+	int32 OneWayCount = 0;
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<AActor>> ParallaxLayers;

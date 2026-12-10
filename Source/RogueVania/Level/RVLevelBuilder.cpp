@@ -56,6 +56,7 @@ void ARVLevelBuilder::ClearLevel()
 	DestroyAll(ParallaxLayers);
 	ParallaxFactors.Reset();
 	ParallaxBaseX.Reset();
+	OneWayCount = 0;
 
 	if (IsValid(Backdrop))
 	{
@@ -69,7 +70,8 @@ UMaterialInstanceDynamic* ARVLevelBuilder::MakeMID(const FLinearColor& Color)
 	return RVArtMaterial::MakeShaded(this, Color);
 }
 
-void ARVLevelBuilder::AddBox(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID)
+void ARVLevelBuilder::AddBox(const FVector& Center, const FVector& Size, UMaterialInstanceDynamic* MID,
+	bool bOneWay)
 {
 	UWorld* World = GetWorld();
 	if (!World || !CubeMesh)
@@ -89,7 +91,25 @@ void ARVLevelBuilder::AddBox(const FVector& Center, const FVector& Size, UMateri
 	Actor->SetMobility(EComponentMobility::Movable);
 	UStaticMeshComponent* Mesh = Actor->GetStaticMeshComponent();
 	Mesh->SetStaticMesh(CubeMesh);
-	Mesh->SetCollisionProfileName(TEXT("BlockAll"));
+
+	if (bOneWay)
+	{
+		// 单向薄板（M6）：**只挡从上落下来的脚，不挡身体**。
+		// 做法是彻底退出 Pawn 通道（QueryOnly + 全 Ignore），只留 Visibility，
+		// 由 URVMovementComponent::UpdateGround 里一条向下的射线做"吸附"。
+		// 为什么不用"上升时忽略它"：那要求每个固定步都过滤 actor 列表，
+		// 而薄板在净空只有 1 格时会把站在下面的人顶进地板里。
+		Mesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		Mesh->SetCollisionResponseToAllChannels(ECR_Ignore);
+		Mesh->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		Actor->Tags.Add(TEXT("RVOneWay"));
+		++OneWayCount;
+	}
+	else
+	{
+		Mesh->SetCollisionProfileName(TEXT("BlockAll"));
+	}
+
 	Mesh->SetCastShadow(false);
 	Mesh->SetCanEverAffectNavigation(false);
 	// 引擎基础 Cube 是 100uu 边长
@@ -237,6 +257,16 @@ void ARVLevelBuilder::BuildLevel(const FRVLevelLayout& Layout)
 	RVArtMaterial::SetNoShade(BackdropMID);
 
 	for (const FRVRoomPlacement& Placement : Layout.Rooms)
+	{
+		if (RVRoomLibrary::Chunks().IsValidIndex(Placement.ChunkIndex))
+		{
+			BuildRoom(Placement);
+		}
+	}
+
+	// 支线壁龛：和主房走同一条 BuildRoom（地形/装饰/薄板全都一样），
+	// 区别只是它不一定有门，SpawnDoorFrames 里那段右门过滤会自然跳过它。
+	for (const FRVRoomPlacement& Placement : Layout.Branches)
 	{
 		if (RVRoomLibrary::Chunks().IsValidIndex(Placement.ChunkIndex))
 		{
@@ -538,7 +568,7 @@ void ARVLevelBuilder::BuildRoom(const FRVRoomPlacement& Placement)
 					(Start + RunLength * 0.5f) * RV_CELL_SIZE,
 					0.0f,
 					Y * RV_CELL_SIZE + RV_CELL_SIZE - 10.0f);
-				AddBox(Center, FVector(RunLength * RV_CELL_SIZE, Depth, 20.0f), PlatformMID);
+				AddBox(Center, FVector(RunLength * RV_CELL_SIZE, Depth, 20.0f), PlatformMID, /*bOneWay=*/true);
 			}
 			else
 			{

@@ -101,6 +101,7 @@ void URVMovementComponent::ResetState(const FVector& WorldLocation)
 	bRollQueued = false;
 	bJumpCutApplied = false;
 	AirJumpsUsed = 0;
+	DropThroughTimer = 0.0f;
 	Accumulator = 0.0f;
 	Input = FRVInputState();
 	UpdateGround();
@@ -141,6 +142,7 @@ void URVMovementComponent::StepFixed(float Dt)
 	}
 	JumpBufferTimer = FMath::Max(0.0f, JumpBufferTimer - Dt);
 	RollCooldown = FMath::Max(0.0f, RollCooldown - Dt);
+	DropThroughTimer = FMath::Max(0.0f, DropThroughTimer - Dt);
 
 	// ---------- 翻滚 ----------
 	if (bRollQueued)
@@ -199,22 +201,32 @@ void URVMovementComponent::StepFixed(float Dt)
 	// 所以 !bRolling 只加在空跳那一支上。
 	if (JumpBufferTimer > 0.0f)
 	{
-		const bool bGroundJump = (bOnGround || CoyoteTimer > 0.0f);
-		const bool bAirJump = !bGroundJump && !bRolling
-			&& bAirJumpEnabled && AirJumpsUsed < MaxAirJumps;
-
-		if (bGroundJump || bAirJump)
+		// 站在单向薄板上按 下+跳 = 从缝里漏下去，而不是起跳。
+		// 放在普通跳跃之前判，且只在"真的站在薄板上"时生效 —— 站在实心地面上按 下+跳 还是普通跳。
+		if (TryDropThrough())
 		{
-			if (bAirJump)
-			{
-				++AirJumpsUsed;
-			}
-			Velocity.Z = RVTune::JumpVel();
-			bOnGround = false;
-			bJumpCutApplied = false;
 			JumpBufferTimer = 0.0f;
-			CoyoteTimer = 0.0f;
-			bRolling = false;
+		}
+		else
+		{
+			const bool bGroundJump = (bOnGround || CoyoteTimer > 0.0f);
+			const bool bAirJump = !bGroundJump && !bRolling
+				&& bAirJumpEnabled && AirJumpsUsed < MaxAirJumps;
+
+			if (bGroundJump || bAirJump)
+			{
+				if (bAirJump)
+				{
+					++AirJumpsUsed;
+				}
+				Velocity.Z = RVTune::JumpVel();
+				bOnGround = false;
+				bOnOneWay = false;
+				bJumpCutApplied = false;
+				JumpBufferTimer = 0.0f;
+				CoyoteTimer = 0.0f;
+				bRolling = false;
+			}
 		}
 	}
 
@@ -265,9 +277,26 @@ void URVMovementComponent::StepFixed(float Dt)
 	}
 }
 
+bool URVMovementComponent::TryDropThrough()
+{
+	if (!bOnOneWay || !bOnGround || !Input.bDownHeld || DropThroughTimer > 0.0f)
+	{
+		return false;
+	}
+
+	// 0.18s 足够让胶囊离开板面（初始 -120uu/s，一步 1/120s 就是 1uu）。
+	// 期间向下射线完全关掉，所以不会在半路又被同一块板吸住。
+	DropThroughTimer = 0.18f;
+	bOnGround = false;
+	bOnOneWay = false;
+	Velocity.Z = -120.0f;
+	return true;
+}
+
 void URVMovementComponent::UpdateGround()
 {
 	bOnGround = false;
+	bOnOneWay = false;
 
 	if (!UpdatedComponent)
 	{
@@ -291,6 +320,31 @@ void URVMovementComponent::UpdateGround()
 		if (Hit.ImpactNormal.Z > 0.5f)
 		{
 			bOnGround = true;
+		}
+	}
+
+	// 单向薄板：它不在 Pawn 通道里（见 ARVLevelBuilder::AddBox），所以上面那条扫掠永远碰不到它。
+	// 这里补一条从脚底往下 24uu 的 Visibility 射线：命中带 RVOneWay 标签的 actor 就吸附站住。
+	// 24uu > 一步最大下落（900uu/s ÷ 120 = 7.5uu），所以不会穿模掉下去。
+	if (!bOnGround && DropThroughTimer <= 0.0f && Velocity.Z <= 0.0f)
+	{
+		const FVector Foot = Loc - FVector(0.0f, 0.0f, CapsuleHalfHeight - 2.0f);
+		FHitResult OneHit;
+		if (World->LineTraceSingleByChannel(OneHit, Foot, Foot - FVector(0.0f, 0.0f, 24.0f),
+			ECC_Visibility, Params))
+		{
+			const AActor* HitActor = OneHit.GetActor();
+			if (HitActor && HitActor->ActorHasTag(TEXT("RVOneWay")))
+			{
+				const float TargetZ = OneHit.ImpactPoint.Z + CapsuleHalfHeight;
+				if (FMath::Abs(Loc.Z - TargetZ) <= 24.0f)
+				{
+					UpdatedComponent->SetWorldLocation(FVector(Loc.X, 0.0f, TargetZ));
+					bOnGround = true;
+					bOnOneWay = true;
+					Velocity.Z = 0.0f;
+				}
+			}
 		}
 	}
 }

@@ -73,6 +73,30 @@ namespace
 		ScanDoors(0, TEXT('<'), ERVDoorSide::Left);
 		ScanDoors(Chunk.Width - 1, TEXT('>'), ERVDoorSide::Right);
 
+		// 天花板洞：只认**最上面那一行**（Row 0）的连续 '^'。
+		// 洞在 Cells 里是 Empty，所以碰撞/box 数/布局指纹都不受影响。
+		{
+			const FString& TopRow = Rows[0];
+			int32 X = 0;
+			while (X < Chunk.Width)
+			{
+				if (X >= TopRow.Len() || TopRow[X] != TEXT('^'))
+				{
+					++X;
+					continue;
+				}
+				const int32 Start = X;
+				while (X < TopRow.Len() && TopRow[X] == TEXT('^'))
+				{
+					++X;
+				}
+				FRVShaft Shaft;
+				Shaft.X = Start;
+				Shaft.Width = X - Start;
+				Chunk.Shafts.Add(Shaft);
+			}
+		}
+
 		return Chunk;
 	}
 
@@ -215,6 +239,45 @@ namespace
 			TEXT("##############"),
 		});
 
+		// ---- 支线挂点（M6）----
+		// 天花板开 4 格洞，房里一串左右交错的薄板梯子通到洞口。
+		// 薄板是**单向**的（见 ARVLevelBuilder::AddBox），所以站着能穿过上一层的板子往上跳，
+		// 这才是"1 格一层的梯子"能成立的原因 —— 实心薄板要求 2 格净空，跳高只有 1.7 格，根本爬不上去。
+		//
+		// 洞口正下方那一级（y=7 的 x=7,8）必须让开天花板：玩家站在那儿头顶是洞，才不会被顶穿。
+		Add(TEXT("fork_shaft"), TEXT("fork"), {
+			TEXT("#####^^^^#####"),
+			TEXT("#......--....#"),
+			TEXT("#....--......#"),
+			TEXT("#......--....#"),
+			TEXT("#..---.......#"),
+			TEXT("<..---.......>"),
+			TEXT("<......---...>"),
+			TEXT("<..---.......>"),
+			TEXT("##############"),
+		});
+
+		// 支线壁龛（宝箱）：**没有门**，唯一入口是脚下那行薄板 + 主房天花板洞。
+		// 整行薄板是为了让玩家从洞里升上来后正好落住，回程靠"下+跳"漏下去。
+		Add(TEXT("vault_treasure"), TEXT("vault_treasure"), {
+			TEXT("##########"),
+			TEXT("#........#"),
+			TEXT("#........#"),
+			TEXT("#...f....#"),
+			TEXT("#........#"),
+			TEXT("#--------#"),
+		});
+
+		// 支线壁龛（商店）：宽两格，才摆得下三格货架。
+		Add(TEXT("vault_shop"), TEXT("vault_shop"), {
+			TEXT("############"),
+			TEXT("#..........#"),
+			TEXT("#..........#"),
+			TEXT("#....f.....#"),
+			TEXT("#..........#"),
+			TEXT("#----------#"),
+		});
+
 		Add(TEXT("treasure"), TEXT("treasure"), {
 			TEXT("##############"),
 			TEXT("#......c.....#"),
@@ -315,7 +378,11 @@ namespace RVRoomLibrary
 
 			if (Chunk.Doors.Num() == 0)
 			{
-				OutProblems.Add(FString::Printf(TEXT("%s: no doorway"), *Chunk.Id.ToString()));
+				// 支线壁龛故意没有门：入口是脚下那行单向薄板 + 主房的天花板洞。
+				if (!Chunk.Tag.StartsWith(TEXT("vault")))
+				{
+					OutProblems.Add(FString::Printf(TEXT("%s: no doorway"), *Chunk.Id.ToString()));
+				}
 				continue;
 			}
 

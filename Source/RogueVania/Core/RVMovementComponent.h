@@ -43,6 +43,8 @@ public:
 	/** 受击/击退用：直接给一个水平速度，之后由正常的加减速接管。 */
 	void ApplyKnockback(float VelX) { Velocity.X = VelX; }
 	bool IsOnGround() const { return bOnGround; }
+	/** 脚下踩的是单向薄板（而不是实心地形）。下穿与"能不能落上去"都看这个。 */
+	bool IsOnOneWay() const { return bOnOneWay; }
 	bool IsRolling() const { return bRolling; }
 	bool IsInvulnerable() const;
 	ERVMoveState GetMoveState() const;
@@ -81,16 +83,22 @@ private:
 	void LatchEdges();
 	void UpdateGround();
 	void StartRoll();
+	/** 站在单向薄板上按 下+跳：给一小段"无视薄板"的时间，从缝里漏下去。 */
+	bool TryDropThrough();
 
 	FVector Velocity = FVector::ZeroVector;
 	FRVInputState Input;
 
 	bool bOnGround = false;
+	bool bOnOneWay = false;
 	bool bRolling = false;
 	bool bJumpCutApplied = false;
 	bool bRollQueued = false;
 	bool bSimulatedExternal = false;
 	bool bAirJumpEnabled = false;
+
+	/** > 0 时向下射线无视单向薄板（正在主动下穿）。 */
+	float DropThroughTimer = 0.0f;
 
 	int32 AirJumpsUsed = 0;
 

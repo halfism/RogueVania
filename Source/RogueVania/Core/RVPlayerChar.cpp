@@ -389,6 +389,9 @@ void ARVPlayerChar::PollInput(float DeltaSeconds)
 	In.bRollPressed = bRoll && !bPrevRoll;
 	bPrevRoll = bRoll;
 
+	// 按住下（S / ↓）：站在单向薄板上时配合跳键可以漏下去。
+	In.bDownHeld = PC->IsInputKeyDown(EKeys::S) || PC->IsInputKeyDown(EKeys::Down);
+
 	// 攻击：J 或鼠标左键。走缓冲，不用管边沿落在哪个固定步里。
 	const bool bAttack = PC->IsInputKeyDown(EKeys::J) || PC->IsInputKeyDown(EKeys::LeftMouseButton);
 	if (bAttack && !bPrevAttack && Weapon)
